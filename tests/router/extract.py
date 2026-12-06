@@ -32,3 +32,33 @@ match = re.search(rf"^{re.escape(signature)}[^\n]*\n\{{\n.*?^\}}\s*$", canned_so
 if not match:
     sys.exit("Cannot identify CannedMessageModule::handleReceived in the upstream source.")
 print(match[0].strip())
+
+router = (mesh / "Router.cpp").read_text()
+receive = re.search(r"^void Router::handleReceived\([^\n]*\n\{\n.*?^\}\s*$", router, re.MULTILINE | re.DOTALL)
+if not receive:
+    sys.exit("Cannot identify Router::handleReceived in the upstream source.")
+gate = re.search(
+    r"^#ifdef PAGER_FAMILY_UI\n(    if \(graphics::PagerFamilyLocation::isRecord\(\*p\)\) \{\n"
+    r".*?^    \})\n#endif\n\s*// call modules here",
+    receive[0],
+    re.MULTILINE | re.DOTALL,
+)
+if not gate:
+    sys.exit("Cannot identify the private family location gate before Router's module dispatch.")
+print("void ReceiveGate::handle(meshtastic_MeshPacket *p, RxSource src, meshtastic_MeshPacket *p_encrypted, bool skipHandle)")
+print("{")
+print(gate[1])
+print("    ++genericCalls;")
+print("    packetPool.release(p_encrypted);")
+print("}")
+
+send = re.search(r"^ErrorCode Router::send\([^\n]*\n\{\n.*?^\}\s*$", router, re.MULTILINE | re.DOTALL)
+if not send:
+    sys.exit("Cannot identify Router::send in the upstream source.")
+guarded_mqtt = (r"if\s*\(\s*p_decoded\s*&&\s*moduleConfig\.mqtt\.enabled\s*&&\s*isFromUs\(p\)\s*&&\s*mqtt\s*\)"
+                r"\s*\{\s*mqtt->onSend\(\*p,\s*\*p_decoded,\s*chIndex\);")
+if (not re.search(r"\bprivateLocation\s*=\s*graphics::PagerFamilyLocation::isRecord\(\*p\);", send[0])
+        or not re.search(r"\bp_decoded\s*=\s*privateLocation\s*\?\s*nullptr\s*:\s*packetPool\.allocCopy\(\*p\);", send[0])
+        or not re.search(guarded_mqtt, send[0])
+        or send[0].count("mqtt->onSend(") != 1):
+    sys.exit("Router::send no longer omits the private location plaintext copy or guards MQTT publication.")

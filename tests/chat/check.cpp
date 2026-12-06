@@ -1,6 +1,7 @@
 #include "configuration.h"
 #include "graphics/PagerFamilyAlerts.h"
 #include "graphics/PagerFamilyChatView.h"
+#include "graphics/PagerFamilyLocation.h"
 #include "graphics/PagerFamilyUI.h"
 #include "graphics/TFTDisplay.h"
 #ifndef CONTROLLER_ONLY
@@ -19,6 +20,7 @@
 using namespace graphics::PagerFamilyChatView;
 namespace ui = graphics::PagerFamilyUI;
 namespace alerts = graphics::PagerFamilyAlerts;
+namespace location = graphics::PagerFamilyLocation;
 
 NodeDB db;
 NodeDB *nodeDB = &db;
@@ -47,6 +49,55 @@ bool alerts::setMode(Mode mode)
     return true;
 }
 
+bool sharing = false;
+bool failShareSave = false;
+bool ownFresh = false;
+location::ShareStatus previewStatus = location::ShareStatus::Ready;
+location::ShareStatus sentStatus = location::ShareStatus::Queued;
+uint32_t attachedToText = 0;
+int attachments = 0;
+std::vector<bool> findingChanges;
+std::vector<location::FamilyMember> fixes;
+
+bool location::shareEnabled() { return sharing; }
+bool location::setShareEnabled(bool enabled)
+{
+    if (failShareSave)
+        return false;
+    sharing = enabled;
+    return true;
+}
+location::ShareStatus location::preview(int channel)
+{
+    assert(channel == 2);
+    return sharing ? previewStatus : ShareStatus::Off;
+}
+uint64_t location::shareScope(int channel)
+{
+    assert(channel == 2);
+    return sharing ? 61 : 0;
+}
+location::ShareStatus location::shareAfterText(int channel, uint64_t scope, uint32_t textId)
+{
+    assert(channel == 2 && textId > 0 && textId == 90 + fakeCanned.sent.size());
+    if (!sharing) {
+        assert(scope == 0);
+        return ShareStatus::Off;
+    }
+    assert(scope == 61);
+    ++attachments;
+    attachedToText = textId;
+    return sentStatus;
+}
+size_t location::list(FamilyMember *members, size_t capacity, bool &current)
+{
+    current = ownFresh;
+    const size_t count = std::min(capacity, fixes.size());
+    std::copy_n(fixes.begin(), count, members);
+    return count;
+}
+void location::setFinding(bool finding) { findingChanges.push_back(finding); }
+
 struct FrameSnapshot {
     Page page{};
     std::deque<ChatMessage> messages;
@@ -62,6 +113,10 @@ struct FrameSnapshot {
     bool settingsFailed{};
     int batteryPercent = -1;
     bool charging = false;
+    bool sharing = false;
+    LocationStatus location = LocationStatus::Off;
+    std::vector<LocationRow> locations;
+    bool ownFresh = false;
 } snapshot;
 
 namespace graphics::PagerFamilyChatView
@@ -89,7 +144,8 @@ int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
 #endif
     snapshot = {frame.page, frame.messages, frame.presets, frame.draft, frame.selected,
                 frame.scrollY, maxScroll, frame.followLatest, frame.unread, frame.sendFailed,
-                frame.alertMode, frame.settingsFailed, frame.batteryPercent, frame.charging};
+                frame.alertMode, frame.settingsFailed, frame.batteryPercent, frame.charging, frame.shareLocation, frame.location,
+                frame.locations ? *frame.locations : std::vector<LocationRow>{}, frame.ownLocationFresh};
     return maxScroll;
 }
 }
@@ -596,6 +652,7 @@ void checkControlCues()
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
     const auto menu = footerPixels(16, 230);
+    const auto menuControls = footerPixels(16, 92);
     assert(menu != empty);
     const auto turn = footerPixels(16, 36);
     assert(std::count(turn.begin(), turn.end(), COLOR565(198, 190, 165)) > 12);
@@ -659,7 +716,8 @@ void checkControlCues()
     assertFooterHasNoInstructions();
     assert(footerPixels(16, 36) == turn);
     assert(footerIsBlank(36, 48));
-    assert(footerPixels(16, 230) == menu);
+    assert(footerPixels(16, 92) == menuControls);
+    assert(textPosition("Location off", FONT_SMALL_LOCAL));
 #endif
     next();
     draw(Page::Confirm);
@@ -899,6 +957,159 @@ void checkEdgePayloads()
 #endif
 }
 
+void checkLocationControls()
+{
+    freshChat();
+    select();
+    next(4);
+    draw(Page::Reply);
+    assert(snapshot.selected == static_cast<int>(ReplyOption::ShareLocation));
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Find Family", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Share location on send", FONT_MEDIUM_LOCAL));
+#endif
+    select();
+    draw(Page::ShareLocation);
+    assert(snapshot.selected == 0 && !snapshot.sharing && !sharing);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Off", FONT_MEDIUM_LOCAL));
+    assert(textPosition("On", FONT_MEDIUM_LOCAL));
+    writePreview("share-location.ppm");
+#endif
+    next();
+    failShareSave = true;
+    select();
+    draw(Page::ShareLocation);
+    assert(snapshot.settingsFailed && !snapshot.sharing);
+    failShareSave = false;
+    select();
+    draw(Page::Reply);
+    assert(sharing);
+    select();
+    draw(Page::ShareLocation);
+    assert(snapshot.selected == 1 && snapshot.sharing);
+    input(INPUT_BROKER_CANCEL);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Chat);
+
+    type("Waiting by the gate");
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::Ready);
+#ifndef CONTROLLER_ONLY
+    const auto status = textPosition("Private location ready", FONT_SMALL_LOCAL);
+    assert(status && status->x < 235 && status->y > 176);
+#endif
+    next();
+    fakeCanned.failSend = true;
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.failed && attachments == 0);
+    fakeCanned.failSend = false;
+    select();
+    draw(Page::Chat);
+    assert(attachments == 1 && snapshot.messages.back().packetId == attachedToText);
+    assert(snapshot.messages.back().location == LocationStatus::Queued);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Private location queued", FONT_SMALL_LOCAL));
+#endif
+
+    select();
+    select();
+    select();
+    draw(Page::Confirm);
+    previewStatus = location::ShareStatus::NoFix;
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::NoFix);
+    previewStatus = location::ShareStatus::Stale;
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::Stale);
+    previewStatus = location::ShareStatus::Blocked;
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::Blocked);
+    sentStatus = location::ShareStatus::NoFix;
+    next();
+    select();
+    draw(Page::Chat);
+    assert(attachments == 2 && snapshot.messages.back().location == LocationStatus::NoFix);
+
+    select();
+    next(4);
+    select();
+    previous();
+    select();
+    draw(Page::Reply);
+    assert(!sharing);
+    input(INPUT_BROKER_BACK);
+    type("Text only");
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::Off);
+    next();
+    select();
+    draw(Page::Chat);
+    assert(attachments == 2 && snapshot.messages.back().location == LocationStatus::Off);
+}
+
+void checkFindFamily()
+{
+    freshChat();
+    select();
+    next(3);
+    select();
+    draw(Page::FindFamily);
+    assert(findingChanges == std::vector<bool>{true});
+    assert(snapshot.locations.empty() && !snapshot.ownFresh);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("No family locations yet", FONT_MEDIUM_LOCAL));
+    assert(textPosition("No current GPS fix", FONT_SMALL_LOCAL));
+#endif
+
+    const std::string fourthName = "A fourth family member";
+    meshtastic_NodeInfoLite fourth;
+    fourth.num = 4;
+    std::strcpy(fourth.user.long_name, fourthName.c_str());
+    db.nodes.push_back(fourth);
+    fixes = {{1, 10, false, true, 460, "NE"}, {2, 615, true, true, 50, "S"},
+             {3, 45, false, true, 952, "N"},    {4, 28, false, true, 1496, "W"}};
+    draw(Page::FindFamily);
+    assert(snapshot.locations.size() == 4 && snapshot.locations[0].distance.empty());
+
+    ownFresh = true;
+    draw(Page::FindFamily);
+    assert(snapshot.ownFresh && snapshot.locations[0].distance == "460 m NE");
+    assert(snapshot.locations[1].distance.empty() && snapshot.locations[1].age == "Stale | 10 min ago");
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("460 m NE", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Stale | 10 min ago", FONT_SMALL_LOCAL));
+    assert(!textPosition(fourthName, FONT_MEDIUM_LOCAL));
+    writePreview("find-family.ppm");
+#endif
+    fixes[0].distanceMeters = 219;
+    fixes[0].direction = "N";
+    draw(Page::FindFamily);
+    assert(snapshot.locations[0].distance == "219 m N");
+    next();
+    draw(Page::FindFamily);
+    assert(snapshot.selected == 1);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition(fourthName, FONT_MEDIUM_LOCAL));
+    assert(!textPosition("Alex", FONT_MEDIUM_LOCAL));
+#endif
+    ui::setScreenAwake(false);
+    ui::setScreenAwake(true);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Reply);
+    assert((findingChanges == std::vector<bool>{true, false, true, false}));
+    select();
+    draw(Page::FindFamily);
+    ++channels.slots[2].settings.psk.bytes[0];
+    draw(Page::Chat);
+    assert((findingChanges == std::vector<bool>{true, false, true, false, true, false}));
+    fixes.clear();
+    ownFresh = false;
+}
+
 void checkRandomizedInteractions()
 {
     freshChat();
@@ -978,6 +1189,8 @@ int main()
     checkReviewCannotBeSkipped();
     checkMultipleRelays();
     checkEdgePayloads();
+    checkLocationControls();
+    checkFindFamily();
     checkRandomizedInteractions();
 #ifdef CONTROLLER_ONLY
     std::cout << "Pager Family controller checks passed\n";

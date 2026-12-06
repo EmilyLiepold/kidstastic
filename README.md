@@ -8,6 +8,14 @@ The only exposed configuration on the device is the notification style (off, vib
 
 Use a stock Meshtastic app to configure the radios and share a `Family` channel with a randomly generated 16- or 32-byte key. Use matching LoRa settings and the same channel key on both radios. Configure quick replies in the app’s Canned Message module. See the [Meshtastic channel guide](https://meshtastic.org/docs/software/android/user/messages-and-channels/).
 
+## Find Family and share a fix
+
+Enable the onboard GPS through the Meshtastic app. On each Pager that should share, open **Reply → Share location on send** and turn it on. Sharing starts off and the preference is saved on that Pager. If a typed message or quick reply enters the radio queue and the Pager has an onboard fix from the last 30 seconds, it can queue a separate Family position record. The status beside the sent text reports whether a fix entered the queue. Confirmed text can still queue when location is off, unavailable, blocked or unable to queue.
+
+Open **Reply → Find Family** to see the latest accepted fix from each sender. The page shows fix age and uses your current onboard GPS for straight-line distance and compass direction. Range is hidden when either fix is stale. Received fixes become stale after five minutes. The page can refresh as you walk. The cache holds up to 12 senders in memory and clears when the Family channel or key changes, or the Pager restarts. The Pager needs onboard GPS time to accept a Family fix.
+
+Use an explicit, randomly generated Family key that is unique among the enabled channels. Keep Family MQTT uplink and downlink off on the Pager and keep Family MQTT uplink off on **every other device that holds the key**. A node without the key may still relay ciphertext over the mesh. Family Pager disables stock location broadcasts and replies, including smart broadcasts and fixed or phone-supplied local positions. Its Find Family cache is independent of the stock position database. Only compatible Family Pager firmware displays the private records. Existing Meshtastic clients can still exchange Family texts.
+
 ## Download and update
 
 ### Update in your browser

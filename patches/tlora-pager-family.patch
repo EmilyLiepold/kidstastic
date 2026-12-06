@@ -1,5 +1,5 @@
 diff --git a/src/graphics/Screen.cpp b/src/graphics/Screen.cpp
-index 39de336ea9c1d7d51b767d253acae2467c233eb0..d725c385abfcc39fce47d8756aaf342b0f89164b 100644
+index 39de336ea9c1d7d51b767d253acae2467c233eb0..48371cda903154b2c3a79dfcd1c55f5025388568 100644
 --- a/src/graphics/Screen.cpp
 +++ b/src/graphics/Screen.cpp
 @@ -29,6 +29,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
@@ -12,9 +12,13 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..d725c385abfcc39fce47d8756aaf342b
  
  #include "DisplayFormatters.h"
  #include "TimeFormatters.h"
-@@ -514,6 +517,9 @@ void Screen::handleSetOn(bool on, FrameCallback einkScreensaver)
+@@ -513,7 +516,13 @@ void Screen::handleSetOn(bool on, FrameCallback einkScreensaver)
+         return;
  
      if (on != screenOn) {
++#ifdef PAGER_FAMILY_UI
++        graphics::PagerFamilyUI::setScreenAwake(on);
++#endif
          if (on) {
 +#ifdef PAGER_FAMILY_UI
 +            graphics::PagerFamilyUI::resetToHome();
@@ -22,7 +26,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..d725c385abfcc39fce47d8756aaf342b
              LOG_INFO("Turn on screen");
              powerMon->setState(meshtastic_PowerMon_State_Screen_On);
  #ifdef T_WATCH_S3
-@@ -1131,6 +1137,22 @@ void Screen::setFrames(FrameFocus focus)
+@@ -1131,6 +1140,22 @@ void Screen::setFrames(FrameFocus focus)
          return;
      }
  
@@ -45,7 +49,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..d725c385abfcc39fce47d8756aaf342b
      uint8_t originalPosition = ui->getUiState()->currentFrame;
      uint8_t previousFrameCount = framesetInfo.frameCount;
      FramesetInfo fsi; // Location of specific frames, for applying focus parameter
-@@ -1801,7 +1823,9 @@ int Screen::handleUIFrameEvent(const UIFrameEvent *event)
+@@ -1801,7 +1826,9 @@ int Screen::handleUIFrameEvent(const UIFrameEvent *event)
          // Jump directly to the Text Message screen
          else if (event->action == UIFrameEvent::Action::SWITCH_TO_TEXTMESSAGE) {
              setFrames(FOCUS_PRESERVE); // preserve current frame ordering
@@ -55,7 +59,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..d725c385abfcc39fce47d8756aaf342b
              setFastFramerate(); // force redraw ASAP
          }
      }
-@@ -1833,7 +1857,11 @@ int Screen::handleInputEvent(const InputEvent *event)
+@@ -1833,7 +1860,11 @@ int Screen::handleInputEvent(const InputEvent *event)
  #endif
      if (NotificationRenderer::isOverlayBannerShowing()) {
          NotificationRenderer::inEvent = *event;
@@ -67,7 +71,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..d725c385abfcc39fce47d8756aaf342b
          ui->setOverlays(overlays, sizeof(overlays) / sizeof(overlays[0]));
          setFastFramerate(); // Draw ASAP
          ui->update();
-@@ -1841,6 +1869,12 @@ int Screen::handleInputEvent(const InputEvent *event)
+@@ -1841,6 +1872,12 @@ int Screen::handleInputEvent(const InputEvent *event)
          menuHandler::handleMenuSwitch(dispdev);
          return 0;
      }
@@ -80,7 +84,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..d725c385abfcc39fce47d8756aaf342b
      // UP/DOWN in message screen scrolls through message threads
      if (ui->getUiState()->currentFrame == framesetInfo.positions.textMessage) {
  
-@@ -2010,6 +2044,7 @@ int Screen::handleInputEvent(const InputEvent *event)
+@@ -2010,6 +2047,7 @@ int Screen::handleInputEvent(const InputEvent *event)
          }
      }
  
@@ -248,10 +252,20 @@ index c84eb2c0c0e847cea9e0cfe8e4fa036f36a341e9..d9b9a5afda0a24b6ea8fccab581c39c9
      return 0;
  }
 diff --git a/src/mesh/MeshService.cpp b/src/mesh/MeshService.cpp
-index 952a6d2be3719989d5d36be660a59e215420c4f2..089b92701a68c83fdfd52157f9776de6914f0e25 100644
+index 952a6d2be3719989d5d36be660a59e215420c4f2..c7c1f06d7bd3306aace8a518fa3116e50f9c793c 100644
 --- a/src/mesh/MeshService.cpp
 +++ b/src/mesh/MeshService.cpp
-@@ -244,7 +244,7 @@ ErrorCode MeshService::sendQueueStatusToPhone(const meshtastic_QueueStatus &qs,
+@@ -13,6 +13,9 @@
+ #include "RTC.h"
+ #include "TypeConversions.h"
+ #include "graphics/draw/MessageRenderer.h"
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyLocation.h"
++#endif
+ #include "main.h"
+ #include "mesh-pb-constants.h"
+ #include "meshUtils.h"
+@@ -244,9 +247,19 @@ ErrorCode MeshService::sendQueueStatusToPhone(const meshtastic_QueueStatus &qs,
      return res ? ERRNO_OK : ERRNO_UNKNOWN;
  }
  
@@ -259,8 +273,20 @@ index 952a6d2be3719989d5d36be660a59e215420c4f2..089b92701a68c83fdfd52157f9776de6
 +ErrorCode MeshService::sendToMesh(meshtastic_MeshPacket *p, RxSource src, bool ccToPhone)
  {
      uint32_t mesh_packet_id = p->id;
++#ifdef PAGER_FAMILY_UI
++    if (graphics::PagerFamilyLocation::isRecord(*p) ||
++        (isFromUs(p) && p->which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
++         p->decoded.portnum == meshtastic_PortNum_POSITION_APP)) {
++        const auto error = meshtastic_Routing_Error_BAD_REQUEST;
++        releaseToPool(p);
++        sendQueueStatusToPhone(router->getQueueStatus(), error, mesh_packet_id);
++        return error;
++    }
++#endif
      nodeDB->updateFrom(*p); // update our local DB for this packet (because phone might have sent position packets etc...)
-@@ -272,6 +272,7 @@ void MeshService::sendToMesh(meshtastic_MeshPacket *p, RxSource src, bool ccToPh
+ 
+     // Note: We might return !OK if our fifo was full, at that point the only option we have is to drop it
+@@ -272,6 +285,7 @@ void MeshService::sendToMesh(meshtastic_MeshPacket *p, RxSource src, bool ccToPh
      if (res == ERRNO_SHOULD_RELEASE) {
          releaseToPool(p);
      }
@@ -268,6 +294,63 @@ index 952a6d2be3719989d5d36be660a59e215420c4f2..089b92701a68c83fdfd52157f9776de6
  }
  
  bool MeshService::trySendPosition(NodeNum dest, bool wantReplies)
+@@ -305,6 +319,13 @@ void MeshService::sendToPhone(meshtastic_MeshPacket *p)
+ {
+     perhapsDecode(p);
+ 
++#ifdef PAGER_FAMILY_UI
++    if (graphics::PagerFamilyLocation::isRecord(*p)) {
++        releaseToPool(p);
++        return;
++    }
++#endif
++
+ #ifdef ARCH_ESP32
+ #if !MESHTASTIC_EXCLUDE_STOREFORWARD
+     if (moduleConfig.store_forward.enabled && storeForwardModule->isServer() &&
+@@ -392,6 +413,7 @@ meshtastic_NodeInfoLite *MeshService::refreshLocalMeshNode()
+     meshtastic_NodeInfoLite *node = nodeDB->getMeshNode(nodeDB->getNodeNum());
+     assert(node);
+ 
++#ifndef PAGER_FAMILY_UI
+     // We might not have a position yet for our local node, in that case, at least try to send the time
+     if (!node->has_position) {
+         memset(&node->position, 0, sizeof(node->position));
+@@ -399,12 +421,15 @@ meshtastic_NodeInfoLite *MeshService::refreshLocalMeshNode()
+     }
+ 
+     meshtastic_PositionLite &position = node->position;
++#endif
+ 
+     // Update our local node info with our time (even if we don't decide to update anyone else)
+     node->last_heard =
+         getValidTime(RTCQualityFromNet); // This nodedb timestamp might be stale, so update it if our clock is kinda valid
+ 
++#ifndef PAGER_FAMILY_UI
+     position.time = getValidTime(RTCQualityFromNet);
++#endif
+ 
+     if (powerStatus->getHasBattery() == 1) {
+         updateBatteryLevel(powerStatus->getBatteryChargePercent());
+@@ -416,6 +441,10 @@ meshtastic_NodeInfoLite *MeshService::refreshLocalMeshNode()
+ #if HAS_GPS
+ int MeshService::onGPSChanged(const meshtastic::GPSStatus *newStatus)
+ {
++#ifdef PAGER_FAMILY_UI
++    (void)newStatus;
++    refreshLocalMeshNode();
++#else
+     // Update our local node info with our position (even if we don't decide to update anyone else)
+     const meshtastic_NodeInfoLite *node = refreshLocalMeshNode();
+     meshtastic_Position pos = meshtastic_Position_init_default;
+@@ -444,6 +473,7 @@ int MeshService::onGPSChanged(const meshtastic::GPSStatus *newStatus)
+ 
+     // Update our current position in the local DB
+     nodeDB->updatePosition(nodeDB->getNodeNum(), pos, RX_SRC_LOCAL);
++#endif
+ 
+     return 0;
+ }
 diff --git a/src/mesh/MeshService.h b/src/mesh/MeshService.h
 index 71fb544a038bec0c2059802f54eadeb751f7c67b..9122efdb6ba088913254e88176599b3e6569645b 100644
 --- a/src/mesh/MeshService.h
@@ -1114,10 +1197,10 @@ index 0000000000000000000000000000000000000000..c4efa3fc932dcbb237e7e83028d88872
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..ae1724b769196f30f68ef2645a2b62f4e98843e3
+index 0000000000000000000000000000000000000000..76400e8c5e474df7e371354185be9f4dbc930d3b
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.cpp
-@@ -0,0 +1,715 @@
+@@ -0,0 +1,819 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -1561,6 +1644,7 @@ index 0000000000000000000000000000000000000000..ae1724b769196f30f68ef2645a2b62f4
 +    std::u16string text;
 +    std::u16string sender;
 +    std::u16string_view status;
++    std::u16string_view location;
 +    int width = 0;
 +    int height = 0;
 +};
@@ -1579,13 +1663,42 @@ index 0000000000000000000000000000000000000000..ae1724b769196f30f68ef2645a2b62f4
 +    }
 +}
 +
++std::u16string_view locationText(LocationStatus status)
++{
++    switch (status) {
++    case LocationStatus::Ready:
++        return u"Private location ready";
++    case LocationStatus::Queued:
++        return u"Private location queued";
++    case LocationStatus::NoFix:
++        return u"No GPS fix";
++    case LocationStatus::Stale:
++        return u"GPS fix stale";
++    case LocationStatus::Blocked:
++        return u"Location blocked";
++    case LocationStatus::QueueFailed:
++        return u"Location could not queue";
++    default:
++        return u"Location off";
++    }
++}
++
++Ink locationInk(LocationStatus status)
++{
++    if (status == LocationStatus::Ready || status == LocationStatus::Queued)
++        return primary;
++    return status == LocationStatus::Off ? secondary : caution;
++}
++
 +Bubble measureBubble(ChatMessage &message)
 +{
-+    Bubble bubble{displayText(message.text), {}, deliveryText(message.delivery)};
++    const auto location = message.location == LocationStatus::Off ? std::u16string_view{} : locationText(message.location);
++    Bubble bubble{displayText(message.text), {}, deliveryText(message.delivery), location};
 +    if (!message.outgoing && !message.sender.empty())
 +        bubble.sender = fit(displayText(message.sender), small, bubbleWidth - 2 * bubblePad);
 +    const auto rows = wrap(bubble.text, medium, bubbleWidth - 2 * bubblePad);
 +    int width = std::max(textWidth(small, bubble.sender), textWidth(small, bubble.status));
++    width = std::max(width, textWidth(small, bubble.location));
 +    for (const auto row : rows)
 +        width = std::max(width, textWidth(medium, row));
 +    bubble.width = std::max(64, width + 2 * bubblePad);
@@ -1593,6 +1706,8 @@ index 0000000000000000000000000000000000000000..ae1724b769196f30f68ef2645a2b62f4
 +    if (!bubble.sender.empty())
 +        bubble.height += labelStep + 1;
 +    if (!bubble.status.empty())
++        bubble.height += labelStep;
++    if (!bubble.location.empty())
 +        bubble.height += labelStep;
 +    message.heightPx = bubble.height + bubbleGap;
 +    return bubble;
@@ -1617,7 +1732,10 @@ index 0000000000000000000000000000000000000000..ae1724b769196f30f68ef2645a2b62f4
 +                        : message.delivery == Delivery::Unconfirmed ? caution
 +                                                                   : secondary;
 +        canvas.text(left + bubblePad, textTop, bubble.status, small, ink);
++        textTop += labelStep;
 +    }
++    if (!bubble.location.empty())
++        canvas.text(left + bubblePad, textTop, bubble.location, small, locationInk(message.location));
 +}
 +
 +int paintChat(Canvas &canvas, const Frame &frame)
@@ -1692,9 +1810,18 @@ index 0000000000000000000000000000000000000000..ae1724b769196f30f68ef2645a2b62f4
 +void paintReply(Canvas &canvas, const Frame &frame)
 +{
 +    titleBar(canvas, u"Reply");
-+    menuRow(canvas, 0, u"Quick reply", frame.selected == 0);
-+    menuRow(canvas, 1, u"Write a message", frame.selected == 1);
-+    menuRow(canvas, 2, u"Notifications", frame.selected == 2);
++    constexpr std::u16string_view options[]{u"Quick reply", u"Write a message", u"Notifications", u"Find Family",
++                                           u"Share location on send"};
++    constexpr int count = static_cast<int>(ReplyOption::Count);
++    static_assert(count == sizeof(options) / sizeof(options[0]));
++    constexpr int visible = 4;
++    const int first = std::clamp(frame.selected - visible + 1, 0, count - visible);
++    for (int i = first; i < first + visible; ++i)
++        menuRow(canvas, i - first, options[i], frame.selected == i);
++    const int trackHeight = bodyBottom - bodyTop;
++    const int thumbHeight = trackHeight * visible / count;
++    canvas.fill(screenWidth - 8, bodyTop, 2, trackHeight, surface);
++    canvas.fill(screenWidth - 8, bodyTop + (trackHeight - thumbHeight) * first, 2, thumbHeight, incomingEdge);
 +    footer(canvas);
 +    footerControls(canvas, true, Backspace::Return);
 +}
@@ -1775,6 +1902,8 @@ index 0000000000000000000000000000000000000000..ae1724b769196f30f68ef2645a2b62f4
 +    const int noticeLeft = footerControls(canvas, true, Backspace::Return);
 +    if (frame.sendFailed)
 +        canvas.text(noticeLeft + 7, footerTop + 16, u"Could not send", small, caution);
++    else
++        canvas.text(noticeLeft + 7, footerTop + 16, locationText(frame.location), small, locationInk(frame.location));
 +    button(canvas, 236, footerTop + 7, 106, 33, u"Go back", frame.selected == 0);
 +    button(canvas, 353, footerTop + 7, 111, 33, u"Send", frame.selected == 1);
 +}
@@ -1785,6 +1914,58 @@ index 0000000000000000000000000000000000000000..ae1724b769196f30f68ef2645a2b62f4
 +    menuRow(canvas, 0, u"Off", frame.selected == 0, frame.alertMode == 0);
 +    menuRow(canvas, 1, u"Vibrate", frame.selected == 1, frame.alertMode == 1);
 +    menuRow(canvas, 2, u"Sound", frame.selected == 2, frame.alertMode == 2);
++    footer(canvas);
++    const int noticeLeft = footerControls(canvas, true, Backspace::Return);
++    if (frame.settingsFailed)
++        canvas.text(noticeLeft + 7, footerTop + 16, u"Could not save", small, caution);
++}
++
++void paintFindFamily(Canvas &canvas, const Frame &frame)
++{
++    titleBar(canvas, u"Find Family");
++    if (!frame.ownLocationFresh) {
++        constexpr std::u16string_view noFix = u"No current GPS fix";
++        canvas.text(screenWidth - margin - textWidth(small, noFix), 7, noFix, small, caution);
++    }
++    const int count = frame.locations ? static_cast<int>(frame.locations->size()) : 0;
++    const int maximum = std::max(0, count - FIND_VISIBLE_ROWS);
++    const int first = std::clamp(frame.selected, 0, maximum);
++    if (count == 0) {
++        canvas.text(margin, 54, u"No family locations yet", medium, foreground);
++    } else {
++        constexpr int rowHeight = 41;
++        constexpr int gap = 4;
++        constexpr int right = screenWidth - margin - 12;
++        for (int i = first; i < count && i < first + FIND_VISIBLE_ROWS; ++i) {
++            const auto &member = (*frame.locations)[i];
++            const int top = bodyTop + (i - first) * (rowHeight + gap);
++            canvas.rounded(margin, top, screenWidth - 2 * margin, rowHeight, 6, line);
++            canvas.rounded(margin + 1, top + 1, screenWidth - 2 * margin - 2, rowHeight - 2, 5, surface);
++            const auto distance = displayText(member.distance);
++            const int distanceWidth = textWidth(medium, distance);
++            const auto name = fit(displayText(member.name), medium, right - margin - 24 - distanceWidth);
++            canvas.text(margin + 12, top + 3, name, medium, foreground);
++            canvas.text(right - distanceWidth, top + 3, distance, medium, primary);
++            const auto age = displayText(member.age);
++            canvas.text(margin + 12, top + 23, age, small, member.stale ? caution : secondary);
++        }
++    }
++    if (maximum) {
++        const int trackHeight = bodyBottom - bodyTop;
++        const int thumbHeight = std::max(17, trackHeight * FIND_VISIBLE_ROWS / count);
++        canvas.fill(screenWidth - 8, bodyTop, 2, trackHeight, surface);
++        canvas.fill(screenWidth - 8, bodyTop + first * (trackHeight - thumbHeight) / maximum, 2, thumbHeight, incomingEdge);
++    }
++    footer(canvas);
++    footerControls(canvas, maximum > 0, Backspace::Return);
++}
++
++void paintShareLocation(Canvas &canvas, const Frame &frame)
++{
++    titleBar(canvas, u"Share location on send");
++    menuRow(canvas, 0, u"Off", frame.selected == 0, !frame.shareLocation);
++    menuRow(canvas, 1, u"On", frame.selected == 1, frame.shareLocation);
++    canvas.text(margin, 108, u"A fresh GPS fix goes only to Family when you send a message.", small, secondary);
 +    footer(canvas);
 +    const int noticeLeft = footerControls(canvas, true, Backspace::Return);
 +    if (frame.settingsFailed)
@@ -1822,6 +2003,12 @@ index 0000000000000000000000000000000000000000..ae1724b769196f30f68ef2645a2b62f4
 +    case Page::Notifications:
 +        paintNotifications(canvas, frame);
 +        break;
++    case Page::FindFamily:
++        paintFindFamily(canvas, frame);
++        break;
++    case Page::ShareLocation:
++        paintShareLocation(canvas, frame);
++        break;
 +    }
 +    if (pixels)
 +        static_cast<TFTDisplay *>(display)->setFamilyFrame(pixels);
@@ -1835,10 +2022,10 @@ index 0000000000000000000000000000000000000000..ae1724b769196f30f68ef2645a2b62f4
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.h b/src/graphics/PagerFamilyChatView.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..927ac210a9627214366b293bb73c5095c3f634ba
+index 0000000000000000000000000000000000000000..ec965804d6f4a430bdb1d829d694b048b840ec6f
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.h
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,66 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -1854,9 +2041,19 @@ index 0000000000000000000000000000000000000000..927ac210a9627214366b293bb73c5095
 +{
 +
 +constexpr size_t MAX_TEXT_LENGTH = 200;
++constexpr int FIND_VISIBLE_ROWS = 3;
 +
-+enum class Page { Setup, Chat, Reply, Quick, Compose, Confirm, Notifications };
++enum class Page { Setup, Chat, Reply, Quick, Compose, Confirm, Notifications, FindFamily, ShareLocation };
 +enum class Delivery { None, Pending, Relayed, Unconfirmed };
++enum class LocationStatus { Off, Ready, Queued, NoFix, Stale, Blocked, QueueFailed };
++enum class ReplyOption { Quick, Compose, Notifications, FindFamily, ShareLocation, Count };
++
++struct LocationRow {
++    std::string name;
++    std::string age;
++    std::string distance;
++    bool stale = false;
++};
 +
 +struct ChatMessage {
 +    std::string text;
@@ -1865,6 +2062,7 @@ index 0000000000000000000000000000000000000000..927ac210a9627214366b293bb73c5095
 +    Delivery delivery = Delivery::None;
 +    int heightPx = 0;
 +    uint32_t packetId = 0;
++    LocationStatus location = LocationStatus::Off;
 +};
 +
 +struct Frame {
@@ -1882,6 +2080,10 @@ index 0000000000000000000000000000000000000000..927ac210a9627214366b293bb73c5095
 +    bool settingsFailed;
 +    int batteryPercent = -1;
 +    bool charging = false;
++    bool shareLocation = false;
++    LocationStatus location = LocationStatus::Off;
++    const std::vector<LocationRow> *locations = nullptr;
++    bool ownLocationFresh = false;
 +};
 +
 +// Chat layout records each measured bubble's height including its gap and returns the maximum scroll offset.
@@ -1892,10 +2094,10 @@ index 0000000000000000000000000000000000000000..927ac210a9627214366b293bb73c5095
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9839b5f13
+index 0000000000000000000000000000000000000000..a9f6bc28ecc6bc37dff8c42ec8423cf92af90543
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,506 @@
+@@ -0,0 +1,667 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -1907,10 +2109,13 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +#include "graphics/PagerFamilyAlerts.h"
 +#include "graphics/PagerFamilyChannel.h"
 +#include "graphics/PagerFamilyChatView.h"
++#include "graphics/PagerFamilyLocation.h"
 +#include "graphics/Screen.h"
 +#include "main.h"
 +#include "modules/CannedMessageModule.h"
 +#include <algorithm>
++#include <array>
++#include <cstdio>
 +#include <cstring>
 +#include <utility>
 +
@@ -1921,8 +2126,12 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +
 +using PagerFamilyChatView::ChatMessage;
 +using PagerFamilyChatView::Delivery;
++using PagerFamilyChatView::FIND_VISIBLE_ROWS;
++using PagerFamilyChatView::LocationRow;
++using PagerFamilyChatView::LocationStatus;
 +using PagerFamilyChatView::MAX_TEXT_LENGTH;
 +using PagerFamilyChatView::Page;
++using PagerFamilyChatView::ReplyOption;
 +using PagerFamilyAlerts::Mode;
 +
 +constexpr size_t HISTORY_LIMIT = 40;
@@ -1939,6 +2148,9 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +    int replyIndex = 0;
 +    int presetIndex = 0;
 +    int alertIndex = 0;
++    int locationOffset = 0;
++    int maximumLocationOffset = 0;
++    bool shareSelected = false;
 +    int scrollY = 0;
 +    int maxScrollY = 0;
 +    bool followLatest = true;
@@ -1962,6 +2174,17 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +std::deque<ChatMessage> messages;
 +int familyChannel = -1;
 +uint32_t familyFingerprint = 0;
++bool screenAwake = true;
++bool finding = false;
++
++void updateFinding()
++{
++    const bool requested = screenAwake && view.page == Page::FindFamily;
++    if (requested != finding) {
++        finding = requested;
++        PagerFamilyLocation::setFinding(requested);
++    }
++}
 +
 +bool syncChannel()
 +{
@@ -1975,6 +2198,7 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +    messages.clear();
 +    pendingSends.clear();
 +    view = {};
++    updateFinding();
 +    return true;
 +}
 +
@@ -2077,6 +2301,73 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +    return presets;
 +}
 +
++LocationStatus locationStatus(PagerFamilyLocation::ShareStatus status)
++{
++    using Status = PagerFamilyLocation::ShareStatus;
++    switch (status) {
++    case Status::Ready:
++        return LocationStatus::Ready;
++    case Status::Queued:
++        return LocationStatus::Queued;
++    case Status::NoFix:
++        return LocationStatus::NoFix;
++    case Status::Stale:
++        return LocationStatus::Stale;
++    case Status::Blocked:
++        return LocationStatus::Blocked;
++    case Status::QueueFailed:
++        return LocationStatus::QueueFailed;
++    case Status::Off:
++        return LocationStatus::Off;
++    }
++    return LocationStatus::Blocked;
++}
++
++std::string formatAge(uint32_t seconds, bool stale)
++{
++    std::string label = stale ? "Stale | " : "";
++    if (seconds == UINT32_MAX)
++        return label + "Age unknown";
++    if (seconds < 60)
++        return label + std::to_string(seconds) + " sec ago";
++    if (seconds < 3600)
++        return label + std::to_string(seconds / 60) + " min ago";
++    if (seconds < 86400)
++        return label + std::to_string(seconds / 3600) + " hr ago";
++    return label + std::to_string(seconds / 86400) + (seconds < 172800 ? " day ago" : " days ago");
++}
++
++std::string formatDistance(uint32_t meters, const char *direction)
++{
++    char text[32];
++    if (meters < 1000)
++        std::snprintf(text, sizeof(text), "%lu m", static_cast<unsigned long>(meters));
++    else
++        std::snprintf(text, sizeof(text), "%lu.%lu km", static_cast<unsigned long>(meters / 1000),
++                      static_cast<unsigned long>(meters % 1000 / 100));
++    std::string result = text;
++    if (direction && *direction) {
++        result += ' ';
++        result += direction;
++    }
++    return result;
++}
++
++std::vector<LocationRow> loadLocations(bool &ownFresh)
++{
++    std::array<PagerFamilyLocation::FamilyMember, 12> members{};
++    const size_t count = std::min(members.size(), PagerFamilyLocation::list(members.data(), members.size(), ownFresh));
++    std::vector<LocationRow> locations;
++    locations.reserve(count);
++    for (size_t i = 0; i < count; ++i) {
++        const auto &member = members[i];
++        const bool comparable = ownFresh && !member.stale && member.hasDistance;
++        locations.push_back({senderName(member.sender), formatAge(member.ageSeconds, member.stale),
++                             comparable ? formatDistance(member.distanceMeters, member.direction) : std::string{}, member.stale});
++    }
++    return locations;
++}
++
 +Action classify(const InputEvent &event)
 +{
 +    // The stock power button also emits SELECT before it reaches the shutdown hold.
@@ -2138,15 +2429,19 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +void sendDraft()
 +{
 +    uint32_t id = 0;
-+    if (cannedMessageModule && PagerFamilyChannel::canSend())
-+        id = cannedMessageModule->sendFamilyText(NODENUM_BROADCAST, static_cast<ChannelIndex>(familyChannel),
-+                                                 view.draft.c_str());
++    uint64_t scope = 0;
++    const int channel = familyChannel;
++    if (cannedMessageModule && PagerFamilyChannel::canSend()) {
++        scope = PagerFamilyLocation::shareScope(channel);
++        id = cannedMessageModule->sendFamilyText(NODENUM_BROADCAST, static_cast<ChannelIndex>(channel), view.draft.c_str());
++    }
 +    if (id == 0) {
 +        view.sendFailed = true;
 +        return;
 +    }
 +
-+    appendMessage({forDisplay(view.draft.data(), view.draft.size()), "", true, Delivery::Pending, 0, id});
++    const auto location = locationStatus(PagerFamilyLocation::shareAfterText(channel, scope, id));
++    appendMessage({forDisplay(view.draft.data(), view.draft.size()), "", true, Delivery::Pending, 0, id, location});
 +    pendingSends.push_back({id, millis()});
 +    resetToHome();
 +}
@@ -2179,20 +2474,59 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +void handleReply(Action action)
 +{
 +    if (const int step = direction(action)) {
-+        view.replyIndex = std::clamp(view.replyIndex + step, 0, 2);
++        view.replyIndex = std::clamp(view.replyIndex + step, 0, static_cast<int>(ReplyOption::Count) - 1);
 +    } else if (action == Action::Back || action == Action::Cancel) {
 +        view.page = Page::Chat;
 +    } else if (action == Action::Select) {
-+        if (view.replyIndex == 0) {
++        switch (static_cast<ReplyOption>(view.replyIndex)) {
++        case ReplyOption::Quick:
 +            view.presetIndex = 0;
 +            view.page = Page::Quick;
-+        } else if (view.replyIndex == 1) {
++            break;
++        case ReplyOption::Compose:
 +            openCompose(Page::Reply);
-+        } else {
++            break;
++        case ReplyOption::Notifications:
 +            view.alertIndex = static_cast<int>(PagerFamilyAlerts::getMode());
 +            view.settingsFailed = false;
 +            view.page = Page::Notifications;
++            break;
++        case ReplyOption::FindFamily:
++            view.locationOffset = 0;
++            view.maximumLocationOffset = 0;
++            view.page = Page::FindFamily;
++            break;
++        case ReplyOption::ShareLocation:
++            view.shareSelected = PagerFamilyLocation::shareEnabled();
++            view.settingsFailed = false;
++            view.page = Page::ShareLocation;
++            break;
++        case ReplyOption::Count:
++            break;
 +        }
++    }
++}
++
++void handleFindFamily(Action action)
++{
++    if (const int step = direction(action))
++        view.locationOffset = std::clamp(view.locationOffset + step, 0, view.maximumLocationOffset);
++    else if (action == Action::Back || action == Action::Cancel)
++        view.page = Page::Reply;
++}
++
++void handleShareLocation(Action action)
++{
++    if (const int step = direction(action)) {
++        view.shareSelected = step > 0;
++        view.settingsFailed = false;
++    } else if (action == Action::Back || action == Action::Cancel) {
++        view.page = Page::Reply;
++    } else if (action == Action::Select) {
++        if (view.shareSelected == PagerFamilyLocation::shareEnabled() || PagerFamilyLocation::setShareEnabled(view.shareSelected))
++            view.page = Page::Reply;
++        else
++            view.settingsFailed = true;
 +    }
 +}
 +
@@ -2280,6 +2614,10 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +        return view.sendSelected ? 1 : 0;
 +    case Page::Notifications:
 +        return view.alertIndex;
++    case Page::FindFamily:
++        return view.locationOffset;
++    case Page::ShareLocation:
++        return view.shareSelected ? 1 : 0;
 +    default:
 +        return 0;
 +    }
@@ -2319,6 +2657,13 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +    view.scrollY = maxScrollY;
 +    view.maxScrollY = maxScrollY;
 +    view.layoutPending = layoutPending;
++    updateFinding();
++}
++
++void setScreenAwake(bool awake)
++{
++    screenAwake = awake;
++    updateFinding();
 +}
 +
 +bool handleInputEvent(const InputEvent &event)
@@ -2348,9 +2693,16 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +    case Page::Notifications:
 +        handleNotifications(action);
 +        break;
++    case Page::FindFamily:
++        handleFindFamily(action);
++        break;
++    case Page::ShareLocation:
++        handleShareLocation(action);
++        break;
 +    case Page::Setup:
 +        break;
 +    }
++    updateFinding();
 +    return true;
 +}
 +
@@ -2361,8 +2713,14 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +
 +    const auto page = channelAvailable() ? view.page : Page::Setup;
 +    const auto presets = page == Page::Quick ? loadPresets() : std::vector<std::string>();
++    bool ownFresh = false;
++    const auto locations = page == Page::FindFamily ? loadLocations(ownFresh) : std::vector<LocationRow>();
 +    if (page == Page::Quick)
 +        view.presetIndex = std::clamp(view.presetIndex, 0, std::max(0, static_cast<int>(presets.size()) - 1));
++    if (page == Page::FindFamily) {
++        view.maximumLocationOffset = std::max(0, static_cast<int>(locations.size()) - FIND_VISIBLE_ROWS);
++        view.locationOffset = std::min(view.locationOffset, view.maximumLocationOffset);
++    }
 +    const int battery = powerStatus && powerStatus->getHasBattery() ? powerStatus->getBatteryChargePercent() : -1;
 +    const PagerFamilyChatView::Frame frame{page,
 +                                         messages,
@@ -2377,7 +2735,12 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +                                         page == Page::Notifications ? static_cast<int>(PagerFamilyAlerts::getMode()) : 0,
 +                                         view.settingsFailed,
 +                                         battery <= 100 ? battery : -1,
-+                                         powerStatus && powerStatus->getIsCharging()};
++                                         powerStatus && powerStatus->getIsCharging(),
++                                         page == Page::ShareLocation && PagerFamilyLocation::shareEnabled(),
++                                         page == Page::Confirm ? locationStatus(PagerFamilyLocation::preview(familyChannel))
++                                                               : LocationStatus::Off,
++                                         &locations,
++                                         ownFresh};
 +    const int maxScrollY = PagerFamilyChatView::drawFrame(display, x, y, frame);
 +    if (page == Page::Confirm && !frame.showStockOverlay)
 +        view.confirmShown = true;
@@ -2404,10 +2767,10 @@ index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.h b/src/graphics/PagerFamilyUI.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..9f6276a3775d6a1634890c83a7c8397cfe020e62
+index 0000000000000000000000000000000000000000..60a7c5fbaa7e04900c9473b1fedae7b3813ac73f
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,25 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2425,6 +2788,7 @@ index 0000000000000000000000000000000000000000..9f6276a3775d6a1634890c83a7c8397c
 +void onDelivery(uint32_t packetId, bool relayed);
 +
 +void resetToHome();
++void setScreenAwake(bool awake);
 +bool handleInputEvent(const InputEvent &event);
 +void drawFrame(OLEDDisplay *display, OLEDDisplayUiState *state, int16_t x, int16_t y);
 +
@@ -2432,3 +2796,1814 @@ index 0000000000000000000000000000000000000000..9f6276a3775d6a1634890c83a7c8397c
 +} // namespace graphics
 +
 +#endif
+diff --git a/src/GPSStatus.h b/src/GPSStatus.h
+index a1a9f2c5694897f074ef303882566668e199d2df..85a839bd493e3d63599222283519b5e4293a5f3a 100644
+--- a/src/GPSStatus.h
++++ b/src/GPSStatus.h
+@@ -123,10 +123,14 @@ class GPSStatus : public Status
+                 // Record time of last valid GPS fix
+                 lastFixMillis = millis();
+ 
++#ifdef PAGER_FAMILY_UI
++                LOG_DEBUG("Onboard GNSS fix ready");
++#else
+                 // In debug logs, identify position by @timestamp:stage (stage 3 = notify)
+                 LOG_DEBUG("New GPS pos@%x:3 lat=%f lon=%f alt=%d pdop=%.2f track=%.2f speed=%.2f sats=%d", p.timestamp,
+                           p.latitude_i * 1e-7, p.longitude_i * 1e-7, p.altitude, p.PDOP * 1e-2, p.ground_track * 1e-5,
+                           p.ground_speed * 1e-2, p.sats_in_view);
++#endif
+             } else {
+                 LOG_DEBUG("No GPS lock");
+             }
+diff --git a/src/gps/FamilyGpsFix.h b/src/gps/FamilyGpsFix.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..795f6f7b3f0bf8066703408b63b9195cb05864ef
+--- /dev/null
++++ b/src/gps/FamilyGpsFix.h
+@@ -0,0 +1,123 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++#include <cstdint>
++#include <limits>
++
++// TinyGPSPlus's fix flag is sticky in the pinned fork. Check the actual RMC fields independently.
++class FamilyRmcStatus
++{
++  public:
++    void read(char character)
++    {
++        if (character == '$') {
++            *this = {};
++            return;
++        }
++        if (field > 6 || character == '\r' || character == '\n' || character == '*')
++            return;
++        if (character == ',') {
++            const bool complete = field == 3 ? length > 5 : field == 5 ? length > 6 : length == 1;
++            if (field >= 2 && complete && good)
++                accepted |= 1u << field;
++            ++field;
++            length = 0;
++            good = true;
++            return;
++        }
++
++        switch (field) {
++        case 2:
++            good &= character == 'A';
++            break;
++        case 3:
++        case 5: {
++            const unsigned wholeDigits = field == 3 ? 4 : 5;
++            const bool digit = character >= '0' && character <= '9';
++            good &= length == wholeDigits ? character == '.' : digit;
++            if (length == wholeDigits - 2)
++                good &= character <= '5';
++            break;
++        }
++        case 4:
++            good &= character == 'N' || character == 'S';
++            break;
++        case 6:
++            good &= character == 'E' || character == 'W';
++            break;
++        }
++        if (length < 255)
++            ++length;
++    }
++
++    bool valid() const { return accepted == 0b1111100; }
++
++  private:
++    unsigned field = 0;
++    unsigned length = 0;
++    unsigned accepted = 0;
++    bool good = true;
++};
++
++class FamilyGpsFix
++{
++  public:
++    static constexpr uint64_t MAX_AGE_MS = 30000;
++
++    bool record(int32_t latitudeI, int32_t longitudeI, uint32_t unixTime, uint64_t nowMs)
++    {
++        if (latitudeI < -900000000 || latitudeI > 900000000 || longitudeI < -1800000000 || longitudeI > 1800000000 ||
++            unixTime == 0) {
++            invalidate();
++            return false;
++        }
++        if (utc != 0) {
++            if (unixTime <= utc || nowMs < acquiredMs)
++                return false;
++            const uint64_t elapsedSeconds = (nowMs - acquiredMs) / 1000;
++            // Permit three seconds of receiver jitter plus 100 parts per million of timer drift.
++            const uint64_t tolerance = 3 + elapsedSeconds / 10000;
++            if (unixTime + tolerance < utc + elapsedSeconds)
++                return false;
++        }
++        latitude = latitudeI;
++        longitude = longitudeI;
++        utc = unixTime;
++        acquiredMs = nowMs;
++        valid = true;
++        return true;
++    }
++
++    void invalidate() { valid = false; }
++
++    bool get(uint64_t nowMs, bool enabled, int32_t &latitudeI, int32_t &longitudeI, uint32_t &unixTime, bool *stale) const
++    {
++        const bool fresh = enabled && valid && nowMs >= acquiredMs && nowMs - acquiredMs <= MAX_AGE_MS;
++        if (stale)
++            *stale = utc != 0 && !fresh;
++        if (!fresh)
++            return false;
++        latitudeI = latitude;
++        longitudeI = longitude;
++        unixTime = utc;
++        return true;
++    }
++
++    uint32_t time(uint64_t nowMs) const
++    {
++        if (utc == 0 || nowMs < acquiredMs)
++            return 0;
++        const uint64_t current = utc + (nowMs - acquiredMs) / 1000;
++        return current <= std::numeric_limits<uint32_t>::max() ? static_cast<uint32_t>(current) : 0;
++    }
++
++  private:
++    int32_t latitude = 0;
++    int32_t longitude = 0;
++    uint32_t utc = 0;
++    uint64_t acquiredMs = 0;
++    bool valid = false;
++};
++
++#endif
+diff --git a/src/gps/GPS.cpp b/src/gps/GPS.cpp
+index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80fcac5c32 100644
+--- a/src/gps/GPS.cpp
++++ b/src/gps/GPS.cpp
+@@ -2,6 +2,10 @@
+ #include <vector>
+ 
+ #include "configuration.h"
++#ifdef PAGER_FAMILY_UI
++// This diagnostic flag dumps unredacted NMEA and raw receiver responses.
++#undef GPS_DEBUG
++#endif
+ #if !MESHTASTIC_EXCLUDE_GPS
+ #include "Default.h"
+ #include "GPS.h"
+@@ -21,6 +25,10 @@
+ #include "cas.h"
+ #include "ubx.h"
+ 
++#ifdef PAGER_FAMILY_UI
++#include <esp_timer.h>
++#endif
++
+ #ifdef ARCH_PORTDUINO
+ #include "PortduinoGlue.h"
+ #include "meshUtils.h"
+@@ -54,6 +62,41 @@ HardwareSerial *GPS::_serial_gps = nullptr;
+ 
+ std::unique_ptr<GPS> gps = nullptr;
+ 
++#ifdef PAGER_FAMILY_UI
++static uint64_t familyGpsMonotonicMs()
++{
++    return static_cast<uint64_t>(esp_timer_get_time()) / 1000;
++}
++
++bool getFamilyGpsFix(int32_t &latitudeI, int32_t &longitudeI, uint32_t &unixTime, bool *stale)
++{
++    if (!gps) {
++        if (stale)
++            *stale = false;
++        return false;
++    }
++    const bool enabled = config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED;
++    return gps->familyFix.get(familyGpsMonotonicMs(), enabled, latitudeI, longitudeI, unixTime, stale);
++}
++
++uint32_t getFamilyGpsTime()
++{
++    return gps ? gps->familyFix.time(familyGpsMonotonicMs()) : 0;
++}
++
++void setFamilyGpsTracking(bool tracking)
++{
++    if (!gps || gps->familyTracking == tracking)
++        return;
++    gps->familyTracking = tracking;
++    if (tracking && config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED) {
++        if (gps->powerState != GPS_ACTIVE)
++            gps->up();
++        gps->setIntervalFromNow(0);
++    }
++}
++#endif
++
+ static GPSUpdateScheduling scheduling;
+ 
+ /// Multiple GPS instances might use the same serial port (in sequence), but we can
+@@ -1081,9 +1124,11 @@ void GPS::publishUpdate()
+         // Notify any status instances that are observing us
+         const meshtastic::GPSStatus status = meshtastic::GPSStatus(hasValidLocation, isConnected(), isPowerSaving(), p);
+         newStatus.notifyObservers(&status);
++#ifndef PAGER_FAMILY_UI
+         if (config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED) {
+             positionModule->handleNewPosition();
+         }
++#endif
+     }
+ }
+ 
+@@ -1134,7 +1179,14 @@ int32_t GPS::runOnce()
+     }
+ 
+     // If we're due for an update, wake the GPS
+-    if (!config.position.fixed_position && powerState != GPS_ACTIVE && scheduling.isUpdateDue())
++#ifdef PAGER_FAMILY_UI
++    const bool tracking = familyTracking && config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED;
++    const bool fixedPosition = false;
++#else
++    const bool tracking = false;
++    const bool fixedPosition = config.position.fixed_position;
++#endif
++    if (!fixedPosition && powerState != GPS_ACTIVE && (tracking || scheduling.isUpdateDue()))
+         up();
+ 
+     // quality of the previous fix. We set it to 0 when we go down, so it's a way
+@@ -1158,7 +1210,7 @@ int32_t GPS::runOnce()
+                 LOG_DEBUG("hasValidLocation RISING EDGE");
+             }
+ #endif
+-            if (updateInterval <= GPS_UPDATE_ALWAYS_ON_THRESHOLD_MS) {
++            if (tracking || updateInterval <= GPS_UPDATE_ALWAYS_ON_THRESHOLD_MS) {
+                 hasValidLocation = true;
+                 shouldPublish = true;
+             } else if (!hasValidLocation || prev_fixQual == 0 || (fixHoldEnds + GPS_THREAD_INTERVAL) < millis()) {
+@@ -1174,7 +1226,7 @@ int32_t GPS::runOnce()
+             }
+         }
+ 
+-        bool tooLong = scheduling.searchedTooLong();
++        bool tooLong = !tracking && scheduling.searchedTooLong();
+         if (tooLong && !gotLoc) {
+             LOG_WARN("Couldn't publish a valid location: didn't get a GPS lock in time");
+             // we didn't get a location during this ack window, therefore declare loss of lock
+@@ -1189,7 +1241,7 @@ int32_t GPS::runOnce()
+         }
+ 
+         // Hold has expired , Search time has expired, we got a time only, or we never needed to hold.
+-        bool holdExpired = (fixHoldEnds != 0 && millis() > fixHoldEnds);
++        bool holdExpired = !tracking && (fixHoldEnds != 0 && millis() > fixHoldEnds);
+         if (shouldPublish || tooLong || holdExpired) {
+             if (gotTime && hasValidLocation) {
+                 shouldPublish = true;
+@@ -1212,7 +1264,7 @@ int32_t GPS::runOnce()
+     }
+     // ===================== end GPS_ACTIVE state ========================
+ 
+-    if (config.position.fixed_position == true && hasValidLocation)
++    if (fixedPosition && hasValidLocation)
+         return disable(); // This should trigger when we have a fixed position, and get that first position
+ 
+     // 9600bps is approx 1 byte per msec, so considering our buffer size we never need to wake more often than 200ms
+@@ -1533,9 +1585,12 @@ GnssModel_t GPS::getProbeResponse(unsigned long timeout, const std::vector<ChipI
+ 
+ std::unique_ptr<GPS> GPS::createGps()
+ {
++#ifdef PAGER_FAMILY_UI
++    const int8_t _rx_gpio = GPS_RX_PIN;
++    const int8_t _tx_gpio = GPS_TX_PIN;
++#else
+     int8_t _rx_gpio = config.position.rx_gpio;
+     int8_t _tx_gpio = config.position.tx_gpio;
+-    int8_t _en_gpio = config.position.gps_en_gpio;
+ 
+ #if defined(GPS_RX_PIN)
+     if (!_rx_gpio)
+@@ -1545,6 +1600,8 @@ std::unique_ptr<GPS> GPS::createGps()
+     if (!_tx_gpio)
+         _tx_gpio = GPS_TX_PIN;
+ #endif
++#endif
++    int8_t _en_gpio = config.position.gps_en_gpio;
+ #if defined(PIN_GPS_EN)
+     if (!_en_gpio)
+         _en_gpio = PIN_GPS_EN;
+@@ -1651,6 +1708,57 @@ static int32_t toDegInt(RawDegrees d)
+     return r;
+ }
+ 
++#ifdef PAGER_FAMILY_UI
++void GPS::captureFamilyGpsSentence()
++{
++    const bool dated = reader.date.isUpdated();
++    const bool timed = reader.time.isUpdated();
++    const bool located = reader.location.isUpdated();
++    const auto location = reader.location.value();
++    const bool valid = reader.location.isValid() && reader.date.isValid() && reader.time.isValid();
++    struct tm utc {};
++    const int year = reader.date.year();
++    const int month = reader.date.month();
++    utc.tm_mday = reader.date.day();
++    utc.tm_hour = reader.time.hour();
++    utc.tm_min = reader.time.minute();
++    utc.tm_sec = reader.time.second();
++    if (reader.satellites.isUpdated())
++        p.sats_in_view = reader.satellites.value();
++
++    // The parser sets the date only for RMC, and updates location only when that sentence has a fix.
++    // Clear the update flags after each accepted sentence so a GGA position cannot pair with a later RMC date.
++    if (reader.sentenceType() != GPS_SENTENCE_GPRMC)
++        return;
++
++    constexpr int daysPerMonth[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
++    const bool leapYear = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
++    const bool validDate = month >= 1 && month <= 12 && utc.tm_mday >= 1 &&
++                           utc.tm_mday <= daysPerMonth[month - 1] + (month == 2 && leapYear);
++    const bool validTime = utc.tm_hour < 24 && utc.tm_min < 60 && utc.tm_sec <= 60;
++    if (!familyRmc.valid() || !dated || !timed || !located || !valid || !validDate || !validTime ||
++        location.lat.deg > 90 || location.lng.deg > 180 ||
++        (location.lat.deg == 90 && location.lat.billionths != 0) ||
++        (location.lng.deg == 180 && location.lng.billionths != 0) ||
++        location.lat.billionths >= 1000000000U || location.lng.billionths >= 1000000000U) {
++        familyFix.invalidate();
++        familyFixUpdated = false;
++        return;
++    }
++
++    utc.tm_mon = month - 1;
++    utc.tm_year = year - 1900;
++    const auto unixTime = gm_mktime(&utc);
++    if (unixTime <= 0 || static_cast<uint64_t>(unixTime) > std::numeric_limits<uint32_t>::max()) {
++        familyFix.invalidate();
++        familyFixUpdated = false;
++        return;
++    }
++    familyFixUpdated |=
++        familyFix.record(toDegInt(location.lat), toDegInt(location.lng), static_cast<uint32_t>(unixTime), familyGpsMonotonicMs());
++}
++#endif
++
+ /**
+  * Perform any processing that should be done only while the GPS is awake and looking for a fix.
+  * Override this method to check for new locations
+@@ -1696,6 +1804,12 @@ The Unix epoch (or Unix time or POSIX time or Unix timestamp) is the number of s
+  */
+ bool GPS::lookForLocation()
+ {
++#ifdef PAGER_FAMILY_UI
++    fixQual = reader.fixQuality();
++    const bool updated = familyFixUpdated;
++    familyFixUpdated = false;
++    return updated;
++#else
+     // By default, TinyGPS++ does not parse GPGSA lines, which give us
+     //   the 2D/3D fixType (see NMEAGPS.h)
+     // At a minimum, use the fixQuality indicator in GPGGA (FIXME?)
+@@ -1825,6 +1939,7 @@ bool GPS::lookForLocation()
+     }
+ 
+     return true;
++#endif
+ }
+ 
+ bool GPS::hasLock()
+@@ -1870,7 +1985,15 @@ bool GPS::whileActive()
+ #ifdef GPS_DEBUG
+         debugmsg += vformat("%c", (c >= 32 && c <= 126) ? c : '.');
+ #endif
+-        isValid |= reader.encode(c);
++#ifdef PAGER_FAMILY_UI
++        familyRmc.read(static_cast<char>(c));
++#endif
++        if (reader.encode(c)) {
++            isValid = true;
++#ifdef PAGER_FAMILY_UI
++            captureFamilyGpsSentence();
++#endif
++        }
+         if (charsInBuf > sizeof(UBXscratch) - 10 || c == '\r') {
+             if (strnstr((char *)UBXscratch, "$GPTXT,01,01,02,u-blox ag - www.u-blox.com*50", charsInBuf)) {
+                 rebootsSeen++;
+@@ -1901,6 +2024,10 @@ void GPS::enable()
+ 
+ int32_t GPS::disable()
+ {
++#ifdef PAGER_FAMILY_UI
++    familyFix.invalidate();
++    familyFixUpdated = false;
++#endif
+     enabled = false;
+     setInterval(INT32_MAX);
+     setPowerState(GPS_OFF);
+diff --git a/src/gps/GPS.h b/src/gps/GPS.h
+index 6da558b81c5858d3d5457a2d2a826979806baf2d..259bb56d9a0cf99af69966f225cd3e37eb9d9cb4 100644
+--- a/src/gps/GPS.h
++++ b/src/gps/GPS.h
+@@ -13,6 +13,14 @@
+ #include "input/UpDownInterruptImpl1.h"
+ #include "modules/PositionModule.h"
+ 
++#ifdef PAGER_FAMILY_UI
++#include "gps/FamilyGpsFix.h"
++
++bool getFamilyGpsFix(int32_t &latitudeI, int32_t &longitudeI, uint32_t &unixTime, bool *stale = nullptr);
++uint32_t getFamilyGpsTime();
++void setFamilyGpsTracking(bool tracking);
++#endif
++
+ // Allow defining the polarity of the ENABLE output.  default is active high
+ #ifndef GPS_EN_ACTIVE
+ #define GPS_EN_ACTIVE 1
+@@ -131,6 +139,18 @@ class GPS : private concurrency::OSThread
+   private:
+     GPS() : concurrency::OSThread("GPS") {}
+ 
++#ifdef PAGER_FAMILY_UI
++    void captureFamilyGpsSentence();
++    FamilyGpsFix familyFix;
++    FamilyRmcStatus familyRmc;
++    bool familyFixUpdated = false;
++    bool familyTracking = false;
++
++    friend bool getFamilyGpsFix(int32_t &, int32_t &, uint32_t &, bool *);
++    friend uint32_t getFamilyGpsTime();
++    friend void setFamilyGpsTracking(bool);
++#endif
++
+     /// Record that we have a GPS
+     void setConnected();
+ 
+diff --git a/src/graphics/PagerFamilyLocation.cpp b/src/graphics/PagerFamilyLocation.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119ad4240420
+--- /dev/null
++++ b/src/graphics/PagerFamilyLocation.cpp
+@@ -0,0 +1,371 @@
++#include "configuration.h"
++
++#ifdef PAGER_FAMILY_UI
++
++#include "PagerFamilyLocation.h"
++#include "PagerFamilyChannel.h"
++#include "PagerFamilyLocationData.h"
++#include "concurrency/LockGuard.h"
++#include "gps/GPS.h"
++#include "mesh/Channels.h"
++#include "mesh/MeshTypes.h"
++#include "mesh/Router.h"
++#include <Preferences.h>
++#include <algorithm>
++#include <cstring>
++#include <esp_timer.h>
++#include <mbedtls/md.h>
++
++namespace graphics::PagerFamilyLocation
++{
++namespace
++{
++
++namespace Data = PagerFamilyLocationData;
++constexpr uint8_t magic[] = {'F', 'P', 'L', 1};
++constexpr size_t bodySize = sizeof(magic) + std::tuple_size<Data::Payload>::value;
++constexpr size_t tagSize = 16;
++constexpr size_t recordSize = bodySize + tagSize;
++
++struct Channel {
++    int index = -1;
++    CryptoKey key{};
++    uint8_t hash = 0;
++};
++
++struct TextBinding {
++    uint32_t id = 0;
++    uint64_t scope = 0;
++};
++
++concurrency::Lock &stateLock()
++{
++    static concurrency::Lock lock;
++    return lock;
++}
++
++Channel activeChannel;
++uint64_t generation = 0;
++Data::Cache cache;
++std::array<TextBinding, 4> textBindings{};
++size_t nextBinding = 0;
++TextBinding pendingRecord;
++bool preferenceLoaded = false;
++bool share = false;
++uint64_t consentGeneration = 0;
++
++bool sameKey(const CryptoKey &first, const CryptoKey &second)
++{
++    return first.length == second.length && first.length > 0 &&
++           std::memcmp(first.bytes, second.bytes, first.length) == 0;
++}
++
++bool privateKey(const CryptoKey &key)
++{
++    if (key.length != 16 && key.length != 32)
++        return false;
++    if (key.length == sizeof(defaultpsk) && std::memcmp(key.bytes, defaultpsk, sizeof(defaultpsk) - 1) == 0)
++        return false;
++    if (key.length == sizeof(eventpsk) && std::memcmp(key.bytes, eventpsk, sizeof(eventpsk)) == 0)
++        return false;
++    return std::any_of(key.bytes + 1, key.bytes + key.length, [&](uint8_t byte) { return byte != key.bytes[0]; });
++}
++
++Channel resolve()
++{
++    const int index = PagerFamilyChannel::find();
++    if (index < 0 || (config.network.enabled_protocols & meshtastic_Config_NetworkConfig_ProtocolFlags_UDP_BROADCAST))
++        return {};
++
++    const auto channel = channels.getByIndex(index);
++    const auto &settings = channel.settings;
++    if (!channel.has_settings || channel.role == meshtastic_Channel_Role_DISABLED ||
++        std::strncmp(settings.name, "Family", sizeof(settings.name)) != 0 || settings.uplink_enabled ||
++        settings.downlink_enabled || (settings.psk.size != 16 && settings.psk.size != 32))
++        return {};
++
++    Channel candidate{index};
++    candidate.key.length = settings.psk.size;
++    std::memcpy(candidate.key.bytes, settings.psk.bytes, settings.psk.size);
++    if (!privateKey(candidate.key))
++        return {};
++    for (ChannelIndex other = 0; other < channels.getNumChannels(); ++other) {
++        if (other != index && sameKey(candidate.key, channels.getKey(other, true)))
++            return {};
++    }
++
++    // Derive the on-air hash from the same snapshot that will encrypt the record.
++    for (char byte : "Family")
++        candidate.hash ^= byte;
++    for (int i = 0; i < candidate.key.length; ++i)
++        candidate.hash ^= candidate.key.bytes[i];
++    return candidate;
++}
++
++uint64_t syncChannel()
++{
++    const auto candidate = resolve();
++    if (candidate.index != activeChannel.index ||
++        (candidate.index >= 0 && !sameKey(candidate.key, activeChannel.key))) {
++        activeChannel = candidate;
++        if (++generation == 0)
++            ++generation;
++        textBindings = {};
++        pendingRecord = {};
++        cache.setScope(candidate.index >= 0 ? generation : 0);
++    }
++    return activeChannel.index >= 0 ? generation : 0;
++}
++
++bool sharing()
++{
++    if (!preferenceLoaded) {
++        Preferences settings;
++        if (settings.begin("family-pager", true)) {
++            share = settings.getBool("share-location", false);
++            settings.end();
++        }
++        preferenceLoaded = true;
++    }
++    return share;
++}
++
++Data::Clock clock()
++{
++    return {getFamilyGpsTime(), static_cast<uint64_t>(esp_timer_get_time()) / 1000};
++}
++
++ShareStatus ownFix(Data::Position &position)
++{
++    bool stale = false;
++    if (!getFamilyGpsFix(position.latitudeI, position.longitudeI, position.sampleUtc, &stale))
++        return stale ? ShareStatus::Stale : ShareStatus::NoFix;
++    return Data::isFresh(position, getFamilyGpsTime()) ? ShareStatus::Ready : ShareStatus::Stale;
++}
++
++void writeWord(uint8_t *destination, uint32_t value)
++{
++    for (size_t i = 0; i < sizeof(value); ++i)
++        destination[i] = static_cast<uint8_t>(value >> (8 * i));
++}
++
++bool makeTag(const meshtastic_MeshPacket &packet, const CryptoKey &key, uint8_t (&digest)[32])
++{
++    // Authenticate the fix and the mesh sender/packet ID. Channel AES-CTR alone does not authenticate broadcasts.
++    uint8_t input[bodySize + 2 * sizeof(uint32_t)];
++    std::memcpy(input, packet.decoded.payload.bytes, bodySize);
++    writeWord(input + bodySize, packet.from);
++    writeWord(input + bodySize + sizeof(uint32_t), packet.id);
++    const auto *sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
++    return sha256 && mbedtls_md_hmac(sha256, key.bytes, key.length, input, sizeof(input), digest) == 0;
++}
++
++bool authentic(const meshtastic_MeshPacket &packet, const Channel &channel)
++{
++    if (!isRecord(packet) || packet.decoded.payload.size != recordSize || packet.from == 0 ||
++        packet.from == NODENUM_BROADCAST || !packet.id || packet.to != NODENUM_BROADCAST || packet.pki_encrypted ||
++        packet.via_mqtt || packet.channel != static_cast<uint32_t>(channel.index) || packet.decoded.want_response)
++        return false;
++    uint8_t digest[32];
++    if (!makeTag(packet, channel.key, digest))
++        return false;
++    uint8_t difference = 0;
++    for (size_t i = 0; i < tagSize; ++i)
++        difference |= digest[i] ^ packet.decoded.payload.bytes[bodySize + i];
++    return difference == 0;
++}
++
++bool allowedToSend(int channel)
++{
++    return channel >= 0 && activeChannel.index == channel && config.lora.tx_enabled &&
++           config.lora.region != meshtastic_Config_LoRaConfig_RegionCode_UNSET;
++}
++
++} // namespace
++
++bool shareEnabled()
++{
++    concurrency::LockGuard guard(&stateLock());
++    return sharing();
++}
++
++bool setShareEnabled(bool enabled)
++{
++    concurrency::LockGuard guard(&stateLock());
++    if (sharing() == enabled)
++        return true;
++    Preferences settings;
++    if (!settings.begin("family-pager", false))
++        return false;
++    const bool saved = settings.putBool("share-location", enabled) == sizeof(uint8_t);
++    settings.end();
++    if (saved) {
++        share = enabled;
++        if (!enabled) {
++            ++consentGeneration;
++            textBindings = {};
++            pendingRecord = {};
++        }
++    }
++    return saved;
++}
++
++ShareStatus preview(int channel)
++{
++    concurrency::LockGuard guard(&stateLock());
++    if (!sharing())
++        return ShareStatus::Off;
++    if (!syncChannel() || !allowedToSend(channel))
++        return ShareStatus::Blocked;
++    Data::Position position;
++    return ownFix(position);
++}
++
++uint64_t shareScope(int channel)
++{
++    concurrency::LockGuard guard(&stateLock());
++    const auto scope = syncChannel();
++    return sharing() && allowedToSend(channel) ? scope : 0;
++}
++
++ShareStatus shareAfterText(int channel, uint64_t scope, uint32_t textId)
++{
++    Channel selected;
++    uint64_t consent;
++    {
++        concurrency::LockGuard guard(&stateLock());
++        if (!sharing())
++            return ShareStatus::Off;
++        if (!scope || scope != syncChannel() || !allowedToSend(channel) || !textId)
++            return ShareStatus::Blocked;
++        const auto binding = std::find_if(textBindings.begin(), textBindings.end(),
++                                          [=](const TextBinding &entry) { return entry.id == textId && entry.scope == scope; });
++        if (binding == textBindings.end())
++            return ShareStatus::Blocked;
++        *binding = {};
++        selected = activeChannel;
++        consent = consentGeneration;
++    }
++
++    Data::Position position;
++    const auto status = ownFix(position);
++    if (status != ShareStatus::Ready)
++        return status;
++    Data::Payload encoded;
++    if (!Data::encode(position, encoded) || !router)
++        return ShareStatus::Blocked;
++    auto *packet = router->allocForSending();
++    if (!packet)
++        return ShareStatus::QueueFailed;
++    packet->channel = channel;
++    packet->priority = meshtastic_MeshPacket_Priority_BACKGROUND;
++    packet->decoded.portnum = meshtastic_PortNum_PRIVATE_APP;
++    packet->decoded.payload.size = recordSize;
++    auto *payload = packet->decoded.payload.bytes;
++    std::memcpy(payload, magic, sizeof(magic));
++    std::memcpy(payload + sizeof(magic), encoded.data(), encoded.size());
++    uint8_t digest[32];
++    if (!makeTag(*packet, selected.key, digest)) {
++        packetPool.release(packet);
++        return ShareStatus::Blocked;
++    }
++    std::memcpy(payload + bodySize, digest, tagSize);
++    const uint32_t recordId = packet->id;
++    {
++        concurrency::LockGuard guard(&stateLock());
++        if (scope != syncChannel() || consent != consentGeneration || !sharing() || !allowedToSend(channel) ||
++            pendingRecord.id) {
++            packetPool.release(packet);
++            return ShareStatus::Blocked;
++        }
++        pendingRecord = {recordId, scope};
++    }
++
++    const auto result = router->sendLocal(packet, RX_SRC_LOCAL);
++    {
++        concurrency::LockGuard guard(&stateLock());
++        if (pendingRecord.id == recordId)
++            pendingRecord = {};
++    }
++    if (result == ERRNO_OK)
++        return ShareStatus::Queued;
++    return result == meshtastic_Routing_Error_NO_CHANNEL ? ShareStatus::Blocked : ShareStatus::QueueFailed;
++}
++
++void setFinding(bool finding)
++{
++    setFamilyGpsTracking(finding);
++}
++
++size_t list(FamilyMember *members, size_t capacity, bool &ownFresh)
++{
++    Data::Position position;
++    ownFresh = ownFix(position) == ShareStatus::Ready;
++    const auto now = clock();
++    concurrency::LockGuard guard(&stateLock());
++    syncChannel();
++    size_t count = 0;
++    for (const auto &entry : cache.entries()) {
++        if (count == capacity)
++            break;
++        if (!entry.sender)
++            continue;
++        const auto view = Data::describe(entry, ownFresh ? &position : nullptr, now);
++        members[count++] = {entry.sender, view.ageSeconds, view.stale, view.hasDistance, view.distanceMeters, view.direction};
++    }
++    return count;
++}
++
++bool isRecord(const meshtastic_MeshPacket &packet)
++{
++    return packet.which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
++           packet.decoded.portnum == meshtastic_PortNum_PRIVATE_APP && packet.decoded.payload.size >= sizeof(magic) &&
++           std::memcmp(packet.decoded.payload.bytes, magic, sizeof(magic)) == 0;
++}
++
++void noteTextKey(const meshtastic_MeshPacket &packet, const CryptoKey &key)
++{
++    if (packet.decoded.portnum != meshtastic_PortNum_TEXT_MESSAGE_APP || !isFromUs(&packet) ||
++        packet.to != NODENUM_BROADCAST || !packet.id)
++        return;
++    concurrency::LockGuard guard(&stateLock());
++    const auto scope = syncChannel();
++    if (scope && share && allowedToSend(packet.channel) && sameKey(activeChannel.key, key)) {
++        textBindings[nextBinding] = {packet.id, scope};
++        nextBinding = (nextBinding + 1) % textBindings.size();
++    }
++}
++
++bool encryptionKey(const meshtastic_MeshPacket &packet, CryptoKey &key, uint8_t &hash)
++{
++    concurrency::LockGuard guard(&stateLock());
++    const auto scope = syncChannel();
++    if (!scope || pendingRecord.scope != scope || pendingRecord.id != packet.id || !share ||
++        !allowedToSend(packet.channel) || !isFromUs(&packet) || !authentic(packet, activeChannel))
++        return false;
++    pendingRecord = {};
++    key = activeChannel.key;
++    hash = activeChannel.hash;
++    return true;
++}
++
++void receive(const meshtastic_MeshPacket &packet)
++{
++    const auto now = clock();
++    concurrency::LockGuard guard(&stateLock());
++    if (!syncChannel() || isFromUs(&packet) || !authentic(packet, activeChannel))
++        return;
++    Data::Position position;
++    if (Data::decode(packet.decoded.payload.bytes + sizeof(magic), std::tuple_size<Data::Payload>::value, position))
++        cache.accept(packet.from, position, now);
++}
++
++void channelChanged()
++{
++    concurrency::LockGuard guard(&stateLock());
++    syncChannel();
++}
++
++} // namespace graphics::PagerFamilyLocation
++
++#endif
+diff --git a/src/graphics/PagerFamilyLocation.h b/src/graphics/PagerFamilyLocation.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..081c7ca6bdea9cf25337e8b70ce2dd173e6dd166
+--- /dev/null
++++ b/src/graphics/PagerFamilyLocation.h
+@@ -0,0 +1,38 @@
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++
++struct _meshtastic_MeshPacket;
++struct CryptoKey;
++
++namespace graphics::PagerFamilyLocation
++{
++
++enum class ShareStatus { Off, Ready, Queued, NoFix, Stale, Blocked, QueueFailed };
++
++struct FamilyMember {
++    uint32_t sender;
++    uint32_t ageSeconds;
++    bool stale;
++    bool hasDistance;
++    uint32_t distanceMeters;
++    const char *direction;
++};
++
++bool shareEnabled();
++bool setShareEnabled(bool enabled);
++ShareStatus preview(int channel);
++uint64_t shareScope(int channel);
++ShareStatus shareAfterText(int channel, uint64_t scope, uint32_t textId);
++void setFinding(bool finding);
++size_t list(FamilyMember *members, size_t capacity, bool &ownFresh);
++
++// These hooks are only for the local LoRa router. Never deliver these records to generic modules.
++bool isRecord(const _meshtastic_MeshPacket &packet);
++void noteTextKey(const _meshtastic_MeshPacket &packet, const CryptoKey &key);
++bool encryptionKey(const _meshtastic_MeshPacket &packet, CryptoKey &key, uint8_t &hash);
++void receive(const _meshtastic_MeshPacket &packet);
++void channelChanged();
++
++} // namespace graphics::PagerFamilyLocation
+diff --git a/src/graphics/PagerFamilyLocationData.cpp b/src/graphics/PagerFamilyLocationData.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..0576420e802f45af2cff14783c768502db4a5625
+--- /dev/null
++++ b/src/graphics/PagerFamilyLocationData.cpp
+@@ -0,0 +1,171 @@
++#include "graphics/PagerFamilyLocationData.h"
++#include <algorithm>
++#include <cmath>
++
++namespace graphics::PagerFamilyLocationData
++{
++namespace
++{
++
++constexpr uint8_t WIRE_VERSION = 1;
++constexpr int32_t MAX_LATITUDE_I = 900000000;
++constexpr int32_t MAX_LONGITUDE_I = 1800000000;
++constexpr uint32_t MIN_VALID_UTC = 946684800;
++constexpr uint32_t FUTURE_SKEW_SECONDS = 5;
++constexpr uint32_t MAX_ACCEPTED_AGE_SECONDS = 3600;
++constexpr double PI = 3.14159265358979323846;
++constexpr double ANGLE_SCALE = PI / (180.0 * 10000000.0);
++constexpr double EARTH_RADIUS_METERS = 6371008.8;
++
++bool valid(const Position &position)
++{
++    return position.latitudeI >= -MAX_LATITUDE_I && position.latitudeI <= MAX_LATITUDE_I &&
++           position.longitudeI >= -MAX_LONGITUDE_I && position.longitudeI <= MAX_LONGITUDE_I &&
++           position.sampleUtc >= MIN_VALID_UTC;
++}
++
++uint32_t sampleAge(const Position &position, uint32_t utc)
++{
++    if (utc < MIN_VALID_UTC || !valid(position))
++        return UNKNOWN_AGE_SECONDS;
++    if (position.sampleUtc > utc)
++        return position.sampleUtc - utc <= FUTURE_SKEW_SECONDS ? 0 : UNKNOWN_AGE_SECONDS;
++    return utc - position.sampleUtc;
++}
++
++void writeLe32(uint8_t *bytes, uint32_t value)
++{
++    for (unsigned i = 0; i < 4; ++i)
++        bytes[i] = static_cast<uint8_t>(value >> (8 * i));
++}
++
++uint32_t readLe32(const uint8_t *bytes)
++{
++    uint32_t value = 0;
++    for (unsigned i = 0; i < 4; ++i)
++        value |= static_cast<uint32_t>(bytes[i]) << (8 * i);
++    return value;
++}
++
++int32_t readSignedLe32(const uint8_t *bytes)
++{
++    const uint32_t value = readLe32(bytes);
++    const int64_t signedValue = value < (1U << 31) ? value : static_cast<int64_t>(value) - (1LL << 32);
++    return static_cast<int32_t>(signedValue);
++}
++
++uint32_t elapsedAge(const Entry &entry, Clock now)
++{
++    if (!entry.sender || !valid(entry.position) || now.monotonicMs < entry.receivedMs)
++        return UNKNOWN_AGE_SECONDS;
++
++    const uint64_t elapsed = (now.monotonicMs - entry.receivedMs) / 1000;
++    const uint64_t monotonicAge = elapsed + entry.ageAtReceipt;
++    const uint32_t utcAge = sampleAge(entry.position, now.utc);
++    const uint64_t age = utcAge == UNKNOWN_AGE_SECONDS ? monotonicAge : std::max<uint64_t>(utcAge, monotonicAge);
++    return static_cast<uint32_t>(std::min<uint64_t>(age, UNKNOWN_AGE_SECONDS - 1));
++}
++
++void describeDistance(View &view, const Position &from, const Position &to)
++{
++    const double latitude = from.latitudeI * ANGLE_SCALE;
++    const double destination = to.latitudeI * ANGLE_SCALE;
++    const double deltaLat = destination - latitude;
++    const auto diff = static_cast<int64_t>(to.longitudeI) - from.longitudeI;
++    const double deltaLon = std::remainder(diff * ANGLE_SCALE, 2 * PI);
++    const double sinHalfLat = std::sin(deltaLat / 2);
++    const double sinHalfLon = std::sin(deltaLon / 2);
++    const double haversine = sinHalfLat * sinHalfLat + std::cos(latitude) * std::cos(destination) * sinHalfLon * sinHalfLon;
++    const double clamped = std::clamp(haversine, 0.0, 1.0);
++    const double centralAngle = 2 * std::atan2(std::sqrt(clamped), std::sqrt(1 - clamped));
++    view.distanceMeters = static_cast<uint32_t>(std::round(EARTH_RADIUS_METERS * centralAngle));
++    view.hasDistance = true;
++
++    const double east = std::sin(deltaLon) * std::cos(destination);
++    const double north =
++        std::cos(latitude) * std::sin(destination) - std::sin(latitude) * std::cos(destination) * std::cos(deltaLon);
++    if (view.distanceMeters == 0 || std::hypot(east, north) < 1e-12)
++        return;
++
++    constexpr const char *DIRECTIONS[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
++    const double bearing = std::atan2(east, north) * (180 / PI);
++    const auto direction = static_cast<unsigned>((bearing + 360 + 22.5) / 45) % 8;
++    view.direction = DIRECTIONS[direction];
++}
++
++} // namespace
++
++bool encode(const Position &position, Payload &payload)
++{
++    if (!valid(position))
++        return false;
++    payload[0] = WIRE_VERSION;
++    writeLe32(payload.data() + 1, static_cast<uint32_t>(position.latitudeI));
++    writeLe32(payload.data() + 5, static_cast<uint32_t>(position.longitudeI));
++    writeLe32(payload.data() + 9, position.sampleUtc);
++    return true;
++}
++
++bool decode(const uint8_t *bytes, std::size_t length, Position &position)
++{
++    if (!bytes || length != Payload{}.size() || bytes[0] != WIRE_VERSION)
++        return false;
++    const Position decoded{readSignedLe32(bytes + 1), readSignedLe32(bytes + 5), readLe32(bytes + 9)};
++    if (!valid(decoded))
++        return false;
++    position = decoded;
++    return true;
++}
++
++bool isFresh(const Position &position, uint32_t utc)
++{
++    return sampleAge(position, utc) < FRESH_SECONDS;
++}
++
++void Cache::setScope(uint64_t token)
++{
++    if (scope == token)
++        return;
++    scope = token;
++    evictedSampleFloor = 0;
++    locations.fill({});
++}
++
++bool Cache::accept(uint32_t sender, const Position &position, Clock now)
++{
++    const uint32_t age = sampleAge(position, now.utc);
++    if (!scope || !sender || sender == std::numeric_limits<uint32_t>::max() || age > MAX_ACCEPTED_AGE_SECONDS ||
++        position.sampleUtc <= evictedSampleFloor)
++        return false;
++
++    auto slot = std::find_if(locations.begin(), locations.end(), [sender](const Entry &entry) { return entry.sender == sender; });
++    if (slot != locations.end()) {
++        if (position.sampleUtc <= slot->position.sampleUtc)
++            return false;
++    } else {
++        slot = std::find_if(locations.begin(), locations.end(), [](const Entry &entry) { return !entry.sender; });
++        if (slot == locations.end()) {
++            slot = std::min_element(locations.begin(), locations.end(), [](const Entry &a, const Entry &b) {
++                return a.position.sampleUtc < b.position.sampleUtc;
++            });
++            if (position.sampleUtc <= slot->position.sampleUtc)
++                return false;
++            // Never reintroduce a replayed fix from an evicted sender.
++            evictedSampleFloor = slot->position.sampleUtc;
++        }
++    }
++    *slot = {sender, position, now.monotonicMs, age};
++    return true;
++}
++
++View describe(const Entry &entry, const Position *ownPosition, Clock now)
++{
++    View view;
++    view.ageSeconds = elapsedAge(entry, now);
++    view.stale = view.ageSeconds >= FRESH_SECONDS;
++    if (!view.stale && ownPosition && isFresh(*ownPosition, now.utc))
++        describeDistance(view, *ownPosition, entry.position);
++    return view;
++}
++
++} // namespace graphics::PagerFamilyLocationData
+diff --git a/src/graphics/PagerFamilyLocationData.h b/src/graphics/PagerFamilyLocationData.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1815ecb1f28615c1a47d0ef9601eefc916090157
+--- /dev/null
++++ b/src/graphics/PagerFamilyLocationData.h
+@@ -0,0 +1,62 @@
++#pragma once
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <limits>
++
++namespace graphics::PagerFamilyLocationData
++{
++
++constexpr std::size_t MAX_LOCATIONS = 12;
++constexpr uint32_t FRESH_SECONDS = 300;
++constexpr uint32_t UNKNOWN_AGE_SECONDS = std::numeric_limits<uint32_t>::max();
++
++struct Position {
++    int32_t latitudeI = 0;
++    int32_t longitudeI = 0;
++    uint32_t sampleUtc = 0;
++};
++
++struct Clock {
++    uint32_t utc = 0;
++    uint64_t monotonicMs = 0;
++};
++
++using Payload = std::array<uint8_t, 13>;
++
++bool encode(const Position &position, Payload &payload);
++bool decode(const uint8_t *bytes, std::size_t length, Position &position);
++bool isFresh(const Position &position, uint32_t utc);
++
++struct Entry {
++    uint32_t sender = 0;
++    Position position;
++    uint64_t receivedMs = 0;
++    uint32_t ageAtReceipt = 0;
++};
++
++struct View {
++    uint32_t ageSeconds = UNKNOWN_AGE_SECONDS;
++    bool stale = true;
++    bool hasDistance = false;
++    uint32_t distanceMeters = 0;
++    const char *direction = "";
++};
++
++class Cache
++{
++  public:
++    void setScope(uint64_t token);
++    bool accept(uint32_t sender, const Position &position, Clock now);
++    const std::array<Entry, MAX_LOCATIONS> &entries() const { return locations; }
++
++  private:
++    uint64_t scope = 0;
++    uint32_t evictedSampleFloor = 0;
++    std::array<Entry, MAX_LOCATIONS> locations{};
++};
++
++View describe(const Entry &entry, const Position *ownPosition, Clock now);
++
++} // namespace graphics::PagerFamilyLocationData
+diff --git a/src/mesh/Channels.cpp b/src/mesh/Channels.cpp
+index 1583567fe605b27b2bee7bc1bda77b30904f4679..3aed34c69e4fd60c4d25e3905b7af5fa5df7ca50 100644
+--- a/src/mesh/Channels.cpp
++++ b/src/mesh/Channels.cpp
+@@ -7,6 +7,10 @@
+ #include "RadioInterface.h"
+ #include "configuration.h"
+ 
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyLocation.h"
++#endif
++
+ #include <assert.h>
+ 
+ #if !MESHTASTIC_EXCLUDE_MQTT
+@@ -205,7 +209,7 @@ void Channels::initDefaultChannel(ChannelIndex chIndex)
+     }
+ }
+ 
+-CryptoKey Channels::getKey(ChannelIndex chIndex)
++CryptoKey Channels::getKey(ChannelIndex chIndex, bool quiet)
+ {
+     meshtastic_Channel &ch = getByIndex(chIndex);
+     const meshtastic_ChannelSettings &channelSettings = ch.settings;
+@@ -213,23 +217,30 @@ CryptoKey Channels::getKey(ChannelIndex chIndex)
+     CryptoKey k;
+     memset(k.bytes, 0, sizeof(k.bytes)); // In case the user provided a short key, we want to pad the rest with zeros
+ 
+-    if (!ch.has_settings || ch.role == meshtastic_Channel_Role_DISABLED) {
++    if (!ch.has_settings || ch.role == meshtastic_Channel_Role_DISABLED || channelSettings.psk.size > sizeof(k.bytes)) {
+         k.length = -1; // invalid
+     } else {
+         memcpy(k.bytes, channelSettings.psk.bytes, channelSettings.psk.size);
+         k.length = channelSettings.psk.size;
+         if (k.length == 0) {
+             if (ch.role == meshtastic_Channel_Role_SECONDARY) {
+-                LOG_DEBUG("Unset PSK for secondary channel %s. use primary key", ch.settings.name);
+-                k = getKey(primaryIndex);
++                if (getByIndex(primaryIndex).role != meshtastic_Channel_Role_PRIMARY) {
++                    k.length = -1;
++                    return k;
++                }
++                if (!quiet)
++                    LOG_DEBUG("Unset PSK for secondary channel %s. use primary key", ch.settings.name);
++                k = getKey(primaryIndex, quiet);
+             } else {
+-                LOG_WARN("User disabled encryption");
++                if (!quiet)
++                    LOG_WARN("User disabled encryption");
+             }
+         } else if (k.length == 1) {
+             // Convert the short single byte variants of psk into variant that can be used more generally
+ 
+             uint8_t pskIndex = k.bytes[0];
+-            LOG_DEBUG("Expand short PSK #%d", pskIndex);
++            if (!quiet)
++                LOG_DEBUG("Expand short PSK #%d", pskIndex);
+             if (pskIndex == 0)
+                 k.length = 0; // Turn off encryption
+             else {
+@@ -242,12 +253,14 @@ CryptoKey Channels::getKey(ChannelIndex chIndex)
+         } else if (k.length < 16) {
+             // Error! The user specified only the first few bits of an AES128 key.  So by convention we just pad the rest of the
+             // key with zeros
+-            LOG_WARN("User provided a too short AES128 key - padding");
++            if (!quiet)
++                LOG_WARN("User provided a too short AES128 key - padding");
+             k.length = 16;
+         } else if (k.length < 32 && k.length != 16) {
+             // Error! The user specified only the first few bits of an AES256 key.  So by convention we just pad the rest of the
+             // key with zeros
+-            LOG_WARN("User provided a too short AES256 key - padding");
++            if (!quiet)
++                LOG_WARN("User provided a too short AES256 key - padding");
+             k.length = 32;
+         }
+     }
+@@ -257,7 +270,7 @@ CryptoKey Channels::getKey(ChannelIndex chIndex)
+ 
+ /** Given a channel index, change to use the crypto key specified by that index
+  */
+-int16_t Channels::setCrypto(ChannelIndex chIndex)
++int16_t Channels::setCrypto(ChannelIndex chIndex, CryptoKey *appliedKey)
+ {
+     CryptoKey k = getKey(chIndex);
+ 
+@@ -266,6 +279,8 @@ int16_t Channels::setCrypto(ChannelIndex chIndex)
+     else {
+         // Tell our crypto engine about the psk
+         crypto->setKey(k);
++        if (appliedKey)
++            *appliedKey = k;
+         return getHash(chIndex);
+     }
+ }
+@@ -295,6 +310,9 @@ void Channels::onConfigChanged()
+         if (ch.role == meshtastic_Channel_Role_PRIMARY)
+             primaryIndex = i;
+     }
++#ifdef PAGER_FAMILY_UI
++    graphics::PagerFamilyLocation::channelChanged();
++#endif
+ #if !MESHTASTIC_EXCLUDE_MQTT
+     if (channels.anyMqttEnabled() && mqtt && !mqtt->isEnabled()) {
+         LOG_DEBUG("MQTT is enabled on at least one channel, so set MQTT thread to run immediately");
+@@ -337,6 +355,9 @@ void Channels::setChannel(const meshtastic_Channel &c)
+                 channelFile.channels[i].role = meshtastic_Channel_Role_SECONDARY;
+ 
+     old = c; // slam in the new settings/role
++#ifdef PAGER_FAMILY_UI
++    graphics::PagerFamilyLocation::channelChanged();
++#endif
+ }
+ 
+ bool Channels::anyMqttEnabled()
+@@ -452,7 +473,7 @@ bool Channels::setDefaultPresetCryptoForHash(ChannelHash channelHash)
+  *
+  * @return the (0 to 255) hash for that channel - if no suitable channel could be found, return -1
+  */
+-int16_t Channels::setActiveByIndex(ChannelIndex channelIndex)
++int16_t Channels::setActiveByIndex(ChannelIndex channelIndex, CryptoKey *appliedKey)
+ {
+-    return setCrypto(channelIndex);
+-}
+\ No newline at end of file
++    return setCrypto(channelIndex, appliedKey);
++}
+diff --git a/src/mesh/Channels.h b/src/mesh/Channels.h
+index a3cc7791c7ca7ab1132900062eefd108010afc09..eacc800c5e8a192187a3ebd160d1dc2a4d3a8302 100644
+--- a/src/mesh/Channels.h
++++ b/src/mesh/Channels.h
+@@ -81,7 +81,7 @@ class Channels
+      *
+      * @eturn the (0 to 255) hash for that channel - if no suitable channel could be found, return -1
+      */
+-    int16_t setActiveByIndex(ChannelIndex channelIndex);
++    int16_t setActiveByIndex(ChannelIndex channelIndex, CryptoKey *appliedKey = nullptr);
+ 
+     // Returns true if the channel has the default name and PSK
+     bool isDefaultChannel(ChannelIndex chIndex);
+@@ -98,12 +98,15 @@ class Channels
+ 
+     int16_t getHash(ChannelIndex i) { return hashes[i]; }
+ 
++    // Effective key including the stock aliases and secondary-channel inheritance.
++    CryptoKey getKey(ChannelIndex chIndex, bool quiet = false);
++
+   private:
+     /** Given a channel index, change to use the crypto key specified by that index
+      *
+      * @eturn the (0 to 255) hash for that channel - if no suitable channel could be found, return -1
+      */
+-    int16_t setCrypto(ChannelIndex chIndex);
++    int16_t setCrypto(ChannelIndex chIndex, CryptoKey *appliedKey = nullptr);
+ 
+     /** Return the channel index for the specified channel hash, or -1 for not found */
+     int8_t getIndexByHash(ChannelHash channelHash);
+@@ -130,11 +133,6 @@ class Channels
+      */
+     void initDefaultChannel(ChannelIndex chIndex);
+ 
+-    /**
+-     * Return the key used for encrypting this channel (if channel is secondary and no key provided, use the primary channel's
+-     * PSK)
+-     */
+-    CryptoKey getKey(ChannelIndex chIndex);
+ };
+ 
+ /// Singleton channel table
+@@ -146,4 +144,4 @@ static const uint8_t defaultpsk[] = {0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0
+ 
+ static const uint8_t eventpsk[] = {0x38, 0x4b, 0xbc, 0xc0, 0x1d, 0xc0, 0x22, 0xd1, 0x81, 0xbf, 0x36,
+                                    0xb8, 0x61, 0x21, 0xe1, 0xfb, 0x96, 0xb7, 0x2e, 0x55, 0xbf, 0x74,
+-                                   0x22, 0x7e, 0x9d, 0x6a, 0xfb, 0x48, 0xd6, 0x4c, 0xb1, 0xa1};
+\ No newline at end of file
++                                   0x22, 0x7e, 0x9d, 0x6a, 0xfb, 0x48, 0xd6, 0x4c, 0xb1, 0xa1};
+diff --git a/src/mesh/FloodingRouter.cpp b/src/mesh/FloodingRouter.cpp
+index 13f98299f93d8d3dddcdf014d1dd666591c73c0e..e015d58e0b641eded86c276e0272cb9ab8e55bff 100644
+--- a/src/mesh/FloodingRouter.cpp
++++ b/src/mesh/FloodingRouter.cpp
+@@ -1,4 +1,7 @@
+ #include "FloodingRouter.h"
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyLocation.h"
++#endif
+ #include "MeshTypes.h"
+ #include "NodeDB.h"
+ #include "configuration.h"
+@@ -95,7 +98,17 @@ void FloodingRouter::reprocessPacket(const meshtastic_MeshPacket *p)
+ #if !MESHTASTIC_EXCLUDE_TRACEROUTE
+     if (traceRouteModule && p->which_payload_variant != meshtastic_MeshPacket_decoded_tag) {
+         // If we got a packet that is not decoded, try to decode it so we can check for traceroute.
++#ifdef PAGER_FAMILY_UI
++        const auto encrypted = *p;
++#endif
+         auto decodedState = perhapsDecode(const_cast<meshtastic_MeshPacket *>(p));
++#ifdef PAGER_FAMILY_UI
++        if (graphics::PagerFamilyLocation::isRecord(*p)) {
++            // A duplicate hop upgrade must not replace the ciphertext with a position record.
++            *const_cast<meshtastic_MeshPacket *>(p) = encrypted;
++            return;
++        }
++#endif
+         if (decodedState == DecodeState::DECODE_SUCCESS) {
+             // parsing was successful, print for debugging
+             printPacket("reprocessPacket(DUP)", p);
+diff --git a/src/mesh/NodeDB.cpp b/src/mesh/NodeDB.cpp
+index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..79013f0f6c461d50bfc6ae5b057db4c6f3f504fc 100644
+--- a/src/mesh/NodeDB.cpp
++++ b/src/mesh/NodeDB.cpp
+@@ -309,6 +309,12 @@ NodeDB::NodeDB()
+     meshtastic_NodeInfoLite *info = getOrCreateMeshNode(getNodeNum());
+     info->user = TypeConversions::ConvertToUserLite(owner);
+     info->has_user = true;
++#ifdef PAGER_FAMILY_UI
++    if (info->has_position)
++        saveWhat |= SEGMENT_NODEDATABASE;
++    info->position = meshtastic_PositionLite_init_default;
++    info->has_position = false;
++#endif
+ 
+     // If node database has not been saved for the first time, save it now
+ #ifdef FSCom
+@@ -433,7 +439,7 @@ NodeDB::NodeDB()
+ #ifdef USERPREFS_FIRMWARE_EDITION
+     myNodeInfo.firmware_edition = USERPREFS_FIRMWARE_EDITION;
+ #endif
+-#ifdef USERPREFS_FIXED_GPS
++#if defined(USERPREFS_FIXED_GPS) && !defined(PAGER_FAMILY_UI)
+     if (myNodeInfo.reboot_count == 1) { // Check if First boot ever or after Factory Reset.
+         meshtastic_Position fixedGPS = meshtastic_Position_init_default;
+ #ifdef USERPREFS_FIXED_GPS_LAT
+@@ -1076,10 +1082,17 @@ void NodeDB::removeNodeByNum(NodeNum nodeNum)
+ void NodeDB::clearLocalPosition()
+ {
+     meshtastic_NodeInfoLite *node = getMeshNode(nodeDB->getNodeNum());
++#ifdef PAGER_FAMILY_UI
++    if (node) {
++        node->position = meshtastic_PositionLite_init_default;
++        node->has_position = false;
++    }
++#else
+     node->position.latitude_i = 0;
+     node->position.longitude_i = 0;
+     node->position.altitude = 0;
+     node->position.time = 0;
++#endif
+     setLocalPosition(meshtastic_Position_init_default);
+     localPositionUpdatedSinceBoot = false;
+ }
+@@ -1713,6 +1726,10 @@ size_t NodeDB::getNumOnlineMeshNodes(bool localOnly)
+  */
+ void NodeDB::updatePosition(uint32_t nodeId, const meshtastic_Position &p, RxSource src)
+ {
++#ifdef PAGER_FAMILY_UI
++    if (nodeId == getNodeNum() || src == RX_SRC_LOCAL)
++        return;
++#endif
+     meshtastic_NodeInfoLite *info = getOrCreateMeshNode(nodeId);
+     if (!info) {
+         return;
+@@ -1736,7 +1753,11 @@ void NodeDB::updatePosition(uint32_t nodeId, const meshtastic_Position &p, RxSou
+         // recorded based on the packet rxTime
+         //
+         // FIXME perhaps handle RX_SRC_USER separately?
++#ifdef PAGER_FAMILY_UI
++        LOG_INFO("updatePosition REMOTE node=0x%x time=%u", nodeId, p.time);
++#else
+         LOG_INFO("updatePosition REMOTE node=0x%x time=%u lat=%d lon=%d", nodeId, p.time, p.latitude_i, p.longitude_i);
++#endif
+ 
+         // First, back up fields that we want to protect from overwrite
+         uint32_t tmp_time = info->position.time;
+diff --git a/src/mesh/NodeDB.h b/src/mesh/NodeDB.h
+index adf2b42ea1fbcfdfc1cf2176228265c4744bc7e0..ab40c35f530deacf6df0604316c7bdb6f4f581b0 100644
+--- a/src/mesh/NodeDB.h
++++ b/src/mesh/NodeDB.h
+@@ -274,6 +274,12 @@ class NodeDB
+ 
+     void setLocalPosition(meshtastic_Position position, bool timeOnly = false)
+     {
++#ifdef PAGER_FAMILY_UI
++        (void)timeOnly;
++        localPosition = meshtastic_Position_init_default;
++        localPosition.time = position.time;
++        localPosition.timestamp = position.timestamp > 0 ? position.timestamp : position.time;
++#else
+         if (timeOnly) {
+             LOG_DEBUG("Set local position time only: time=%u timestamp=%u", position.time, position.timestamp);
+             localPosition.time = position.time;
+@@ -286,6 +292,7 @@ class NodeDB
+         if (position.latitude_i != 0 || position.longitude_i != 0) {
+             localPositionUpdatedSinceBoot = true;
+         }
++#endif
+     }
+ 
+     bool hasValidPosition(const meshtastic_NodeInfoLite *n);
+diff --git a/src/mesh/PhoneAPI.cpp b/src/mesh/PhoneAPI.cpp
+index 6c2639cb1f222fd3227c124da872e7caa761aab2..e4419a6e7fc09fc0870c420f7794375f37195f00 100644
+--- a/src/mesh/PhoneAPI.cpp
++++ b/src/mesh/PhoneAPI.cpp
+@@ -814,6 +814,11 @@ bool PhoneAPI::wasSeenRecently(uint32_t id)
+  */
+ bool PhoneAPI::handleToRadioPacket(meshtastic_MeshPacket &p)
+ {
++#ifdef PAGER_FAMILY_UI
++    if (p.which_payload_variant == meshtastic_MeshPacket_decoded_tag && p.decoded.portnum == meshtastic_PortNum_POSITION_APP) {
++        return false;
++    }
++#endif
+     printPacket("PACKET FROM PHONE", &p);
+ 
+ #if defined(ARCH_PORTDUINO)
+diff --git a/src/mesh/Router.cpp b/src/mesh/Router.cpp
+index 96818339c24d50c43932c0228570726ef715443c..7966eb1fc3a144692495a6f31ea5db3237158377 100644
+--- a/src/mesh/Router.cpp
++++ b/src/mesh/Router.cpp
+@@ -12,6 +12,9 @@
+ #include "mesh-pb-constants.h"
+ #include "meshUtils.h"
+ #include "modules/RoutingModule.h"
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyLocation.h"
++#endif
+ #if !MESHTASTIC_EXCLUDE_MQTT
+ #include "mqtt/MQTT.h"
+ #endif
+@@ -239,6 +242,21 @@ meshtastic_QueueStatus Router::getQueueStatus()
+ 
+ ErrorCode Router::sendLocal(meshtastic_MeshPacket *p, RxSource src)
+ {
++#ifdef PAGER_FAMILY_UI
++    if (isFromUs(p) && p->which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
++        p->decoded.portnum == meshtastic_PortNum_POSITION_APP) {
++        packetPool.release(p);
++        return meshtastic_Routing_Error_BAD_REQUEST;
++    }
++    if (graphics::PagerFamilyLocation::isRecord(*p)) {
++        // Local position records have no modules/phone loopback and no retry.
++        if (src != RX_SRC_LOCAL || !iface) {
++            packetPool.release(p);
++            return ERRNO_NO_INTERFACES;
++        }
++        return send(p);
++    }
++#endif
+     if (p->to == 0) {
+         LOG_ERROR("Packet received with to: of 0!");
+     }
+@@ -294,6 +312,16 @@ ErrorCode Router::rawSend(meshtastic_MeshPacket *p)
+  */
+ ErrorCode Router::send(meshtastic_MeshPacket *p)
+ {
++#ifdef PAGER_FAMILY_UI
++    if (isFromUs(p) && p->which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
++        p->decoded.portnum == meshtastic_PortNum_POSITION_APP) {
++        packetPool.release(p);
++        return meshtastic_Routing_Error_BAD_REQUEST;
++    }
++    const bool privateLocation = graphics::PagerFamilyLocation::isRecord(*p);
++#else
++    constexpr bool privateLocation = false;
++#endif
+     if (isToUs(p)) {
+         LOG_ERROR("BUG! send() called with packet destined for local node!");
+         packetPool.release(p);
+@@ -366,7 +394,7 @@ ErrorCode Router::send(meshtastic_MeshPacket *p)
+         ChannelIndex chIndex = p->channel; // keep as a local because we are about to change it
+ 
+         DEBUG_HEAP_BEFORE;
+-        meshtastic_MeshPacket *p_decoded = packetPool.allocCopy(*p);
++        meshtastic_MeshPacket *p_decoded = privateLocation ? nullptr : packetPool.allocCopy(*p);
+         DEBUG_HEAP_AFTER("Router::send", p_decoded);
+ 
+         auto encodeResult = perhapsEncode(p);
+@@ -378,7 +406,7 @@ ErrorCode Router::send(meshtastic_MeshPacket *p)
+         }
+ #if !MESHTASTIC_EXCLUDE_MQTT
+         // Only publish to MQTT if we're the original transmitter of the packet
+-        if (moduleConfig.mqtt.enabled && isFromUs(p) && mqtt) {
++        if (p_decoded && moduleConfig.mqtt.enabled && isFromUs(p) && mqtt) {
+             mqtt->onSend(*p, *p_decoded, chIndex);
+         }
+ #endif
+@@ -386,7 +414,16 @@ ErrorCode Router::send(meshtastic_MeshPacket *p)
+     }
+ 
+ #if HAS_UDP_MULTICAST
+-    if (udpHandler && config.network.enabled_protocols & meshtastic_Config_NetworkConfig_ProtocolFlags_UDP_BROADCAST) {
++    if (!privateLocation && udpHandler &&
++        config.network.enabled_protocols & meshtastic_Config_NetworkConfig_ProtocolFlags_UDP_BROADCAST) {
++#ifdef PAGER_FAMILY_UI
++        // Relays keep the original ciphertext. Suppress UDP for Family records we can identify, without affecting LoRa.
++        if (isBroadcast(p->to) && p->transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA) {
++            auto probe = *p;
++            if (perhapsDecode(&probe) == DecodeState::DECODE_SUCCESS && graphics::PagerFamilyLocation::isRecord(probe))
++                return rawSend(p);
++        }
++#endif
+         udpHandler->onSend(const_cast<meshtastic_MeshPacket *>(p));
+     }
+ #endif
+@@ -516,6 +553,10 @@ DecodeState perhapsDecode(meshtastic_MeshPacket *p)
+         if (p->decoded.has_bitfield)
+             p->decoded.want_response |= p->decoded.bitfield & BITFIELD_WANT_RESPONSE_MASK;
+ 
++#ifdef PAGER_FAMILY_UI
++        if (graphics::PagerFamilyLocation::isRecord(*p))
++            return DecodeState::DECODE_SUCCESS;
++#endif
+         /* Not actually ever used.
+         // Decompress if needed. jm
+         if (p->decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_COMPRESSED_APP) {
+@@ -584,6 +625,27 @@ meshtastic_Routing_Error perhapsEncode(meshtastic_MeshPacket *p)
+ 
+     // If the packet is not yet encrypted, do so now
+     if (p->which_payload_variant == meshtastic_MeshPacket_decoded_tag) {
++#ifdef PAGER_FAMILY_UI
++        if (graphics::PagerFamilyLocation::isRecord(*p)) {
++            CryptoKey key{};
++            uint8_t familyHash;
++            if (!graphics::PagerFamilyLocation::encryptionKey(*p, key, familyHash))
++                return meshtastic_Routing_Error_NO_CHANNEL;
++            // No indication that this location can be bridged to MQTT.
++            p->decoded.has_bitfield = true;
++            p->decoded.bitfield = 0;
++            const size_t length = pb_encode_to_bytes(bytes, sizeof(bytes), &meshtastic_Data_msg, &p->decoded);
++            if (!length || length + MESHTASTIC_HEADER_LENGTH > MAX_LORA_PAYLOAD_LEN)
++                return meshtastic_Routing_Error_TOO_LARGE;
++            crypto->setKey(key);
++            crypto->encryptPacket(getFrom(p), p->id, length, bytes);
++            memcpy(p->encrypted.bytes, bytes, length);
++            p->encrypted.size = length;
++            p->channel = familyHash;
++            p->which_payload_variant = meshtastic_MeshPacket_encrypted_tag;
++            return meshtastic_Routing_Error_NONE;
++        }
++#endif
+         if (isFromUs(p)) {
+             p->decoded.has_bitfield = true;
+             p->decoded.bitfield |= (config.lora.config_ok_to_mqtt << BITFIELD_OK_TO_MQTT_SHIFT);
+@@ -633,6 +695,17 @@ meshtastic_Routing_Error perhapsEncode(meshtastic_MeshPacket *p)
+         // printBytes("plaintext", bytes, numbytes);
+ 
+         ChannelIndex chIndex = p->channel; // keep as a local because we are about to change it
++        auto selectChannelKey = [&]() {
++#ifdef PAGER_FAMILY_UI
++            CryptoKey appliedKey{};
++            const auto channelHash = channels.setActiveByIndex(chIndex, &appliedKey);
++            if (channelHash >= 0)
++                graphics::PagerFamilyLocation::noteTextKey(*p, appliedKey);
++            return channelHash;
++#else
++            return channels.setActiveByIndex(chIndex);
++#endif
++        };
+ 
+ #if !(MESHTASTIC_EXCLUDE_PKI)
+         meshtastic_NodeInfoLite *node = nodeDB->getMeshNode(p->to);
+@@ -678,7 +751,7 @@ meshtastic_Routing_Error perhapsEncode(meshtastic_MeshPacket *p)
+                 // Client specifically requested PKI encryption
+                 return meshtastic_Routing_Error_PKI_FAILED;
+             }
+-            hash = channels.setActiveByIndex(chIndex);
++            hash = selectChannelKey();
+ 
+             // Now that we are encrypting the packet channel should be the hash (no longer the index)
+             p->channel = hash;
+@@ -694,7 +767,7 @@ meshtastic_Routing_Error perhapsEncode(meshtastic_MeshPacket *p)
+             // Client specifically requested PKI encryption
+             return meshtastic_Routing_Error_PKI_FAILED;
+         }
+-        hash = channels.setActiveByIndex(chIndex);
++        hash = selectChannelKey();
+ 
+         // Now that we are encrypting the packet channel should be the hash (no longer the index)
+         p->channel = hash;
+@@ -783,6 +856,20 @@ void Router::handleReceived(meshtastic_MeshPacket *p, RxSource src)
+         printPacket("packet decoding failed or skipped (no PSK?)", p);
+     }
+ 
++#ifdef PAGER_FAMILY_UI
++    if (graphics::PagerFamilyLocation::isRecord(*p)) {
++        // Consume only LoRa receptions of encrypted records. Keep only ciphertext on the relay path.
++        if (!skipHandle && src == RX_SRC_RADIO && !p->via_mqtt &&
++            p->transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA && p_encrypted &&
++            p_encrypted->which_payload_variant == meshtastic_MeshPacket_encrypted_tag) {
++            graphics::PagerFamilyLocation::receive(*p);
++            sniffReceived(p_encrypted, nullptr);
++        }
++        packetPool.release(p_encrypted);
++        return;
++    }
++#endif
++
+     // call modules here
+     // If this could be a spoofed packet, don't let the modules see it.
+     if (!skipHandle) {
+@@ -834,6 +921,13 @@ void Router::handleReceived(meshtastic_MeshPacket *p, RxSource src)
+ 
+ void Router::perhapsHandleReceived(meshtastic_MeshPacket *p)
+ {
++#ifdef PAGER_FAMILY_UI
++    // An already-decoded record did not arrive as LoRa ciphertext. Drop it before any trace export.
++    if (graphics::PagerFamilyLocation::isRecord(*p)) {
++        packetPool.release(p);
++        return;
++    }
++#endif
+ #if ENABLE_JSON_LOGGING
+     // Even ignored packets get logged in the trace
+     p->rx_time = getValidTime(RTCQualityFromNet); // store the arrival timestamp for the phone
+diff --git a/src/modules/AdminModule.cpp b/src/modules/AdminModule.cpp
+index 6c8438bbb76a1933bc41093793789428058cc084..8cf04e823ff058a3f3379e39173e1c982fbf968b 100644
+--- a/src/modules/AdminModule.cpp
++++ b/src/modules/AdminModule.cpp
+@@ -417,6 +417,9 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
+     }
+ 
+     case meshtastic_AdminMessage_set_fixed_position_tag: {
++#ifdef PAGER_FAMILY_UI
++        myReply = allocErrorResponse(meshtastic_Routing_Error_NOT_AUTHORIZED, &mp);
++#else
+         LOG_INFO("Client received set_fixed_position command");
+         meshtastic_NodeInfoLite *node = nodeDB->getMeshNode(nodeDB->getNodeNum());
+         node->has_position = true;
+@@ -429,6 +432,7 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
+             gps->enable();
+         // Send our new fixed position to the mesh for good measure
+         positionModule->sendOurPosition();
++#endif
+ #endif
+         break;
+     }
+diff --git a/src/modules/PositionModule.cpp b/src/modules/PositionModule.cpp
+index c4ffc9a92bcebe68389302ffd9ba2ba8fec6e22d..27c79c3f64ef719fbc67a11d12766da2fc20ac99 100644
+--- a/src/modules/PositionModule.cpp
++++ b/src/modules/PositionModule.cpp
+@@ -27,6 +27,9 @@ PositionModule::PositionModule()
+ {
+     precision = 0;        // safe starting value
+     isPromiscuous = true; // We always want to update our nodedb, even if we are sniffing on others
++#ifdef PAGER_FAMILY_UI
++    disable();
++#else
+     nodeStatusObserver.observe(&nodeStatus->onNewStatus);
+ 
+     // Seed throttle timer from persisted transmit history so we don't re-broadcast immediately after reboot
+@@ -50,6 +53,7 @@ PositionModule::PositionModule()
+         LOG_DEBUG("Clear position on startup for sleepy tracker (ー。ー) zzz");
+         nodeDB->clearLocalPosition();
+     }
++#endif
+ }
+ 
+ bool PositionModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_Position *pptr)
+@@ -67,6 +71,11 @@ bool PositionModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, mes
+     // to set fixed location, EUD-GPS location or just the time (see also issue #900)
+     bool isLocal = false;
+     if (isFromUs(&mp)) {
++#ifdef PAGER_FAMILY_UI
++        if (p.time && channels.getByIndex(mp.channel).role == meshtastic_Channel_Role_PRIMARY)
++            trySetRtc(p, true);
++        return false;
++#else
+         isLocal = true;
+         if (config.position.fixed_position) {
+             LOG_DEBUG("Ignore incoming position update from myself except for time, because position.fixed_position is true");
+@@ -85,14 +94,19 @@ bool PositionModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, mes
+             LOG_DEBUG("Incoming update from MYSELF");
+             nodeDB->setLocalPosition(p);
+         }
++#endif
+     }
+ 
++#ifdef PAGER_FAMILY_UI
++    LOG_DEBUG("POSITION node=%08x l=%d time=%u", getFrom(&mp), mp.decoded.payload.size, p.time);
++#else
+     // Log packet size and data fields
+     LOG_DEBUG("POSITION node=%08x l=%d lat=%d lon=%d msl=%d hae=%d geo=%d pdop=%d hdop=%d vdop=%d siv=%d fxq=%d fxt=%d pts=%d "
+               "time=%d",
+               getFrom(&mp), mp.decoded.payload.size, p.latitude_i, p.longitude_i, p.altitude, p.altitude_hae,
+               p.altitude_geoidal_separation, p.PDOP, p.HDOP, p.VDOP, p.sats_in_view, p.fix_quality, p.fix_type, p.timestamp,
+               p.time);
++#endif
+ 
+     if (p.time && channels.getByIndex(mp.channel).role == meshtastic_Channel_Role_PRIMARY) {
+         bool force = false;
+@@ -117,11 +131,18 @@ void PositionModule::alterReceivedProtobuf(meshtastic_MeshPacket &mp, meshtastic
+ {
+     // Phone position packets need to be truncated to the channel precision
+     if (isFromUs(&mp)) {
++#ifdef PAGER_FAMILY_UI
++        const uint32_t time = p->time;
++        *p = meshtastic_Position_init_default;
++        p->time = time;
++        mp.decoded.want_response = false;
++#else
+         if (precision == 0)
+             LOG_DEBUG("Strip phone position due to channel precision 0");
+         else if (precision < 32)
+             LOG_DEBUG("Truncate phone position to channel precision %i", precision);
+         applyPositionPrecision(*p, precision);
++#endif
+         mp.decoded.payload.size =
+             pb_encode_to_bytes(mp.decoded.payload.bytes, sizeof(mp.decoded.payload.bytes), &meshtastic_Position_msg, p);
+     }
+@@ -167,6 +188,24 @@ bool PositionModule::hasGPS()
+ #endif
+ }
+ 
++#ifdef PAGER_FAMILY_UI
++meshtastic_MeshPacket *PositionModule::allocReply()
++{
++    ignoreRequest = true;
++    return nullptr;
++}
++
++int32_t PositionModule::runOnce()
++{
++    return disable();
++}
++
++void PositionModule::sendOurPosition() {}
++
++void PositionModule::sendOurPosition(NodeNum, bool, uint8_t) {}
++
++void PositionModule::handleNewPosition() {}
++#else
+ // Allocate a packet with our position data if we have one
+ meshtastic_MeshPacket *PositionModule::allocPositionPacket()
+ {
+@@ -559,5 +598,6 @@ void PositionModule::handleNewPosition()
+         }
+     }
+ }
++#endif
+ 
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/src/modules/SerialModule.cpp b/src/modules/SerialModule.cpp
+index 7a969343e650d035def3c79bf84357e546f737cb..674404edb383193e7d08a9ae13856b2d54b09bf3 100644
+--- a/src/modules/SerialModule.cpp
++++ b/src/modules/SerialModule.cpp
+@@ -238,12 +238,14 @@ int32_t SerialModule::runOnce()
+             if (moduleConfig.serial.mode == meshtastic_ModuleConfig_SerialConfig_Serial_Mode_PROTO) {
+                 return runOncePart();
+             } else if ((moduleConfig.serial.mode == meshtastic_ModuleConfig_SerialConfig_Serial_Mode_NMEA) && HAS_GPS) {
++#ifndef PAGER_FAMILY_UI
+                 // in NMEA mode send out GGA every 2 seconds, Don't read from Port
+                 if (!Throttle::isWithinTimespanMs(lastNmeaTime, 2000)) {
+                     lastNmeaTime = millis();
+                     printGGA(outbuf, sizeof(outbuf), localPosition);
+                     serialPrint->printf("%s", outbuf);
+                 }
++#endif
+             } else if ((moduleConfig.serial.mode == meshtastic_ModuleConfig_SerialConfig_Serial_Mode_CALTOPO) && HAS_GPS) {
+                 if (!Throttle::isWithinTimespanMs(lastNmeaTime, 10000)) {
+                     lastNmeaTime = millis();
+@@ -412,6 +414,10 @@ ProcessMessage SerialModuleRadio::handleReceived(const meshtastic_MeshPacket &mp
+                 meshtastic_Position scratch;
+                 meshtastic_Position *decoded = NULL;
+                 if (mp.which_payload_variant == meshtastic_MeshPacket_decoded_tag && mp.decoded.portnum == ourPortNum) {
++#ifdef PAGER_FAMILY_UI
++                    if (isFromUs(&mp))
++                        return ProcessMessage::CONTINUE;
++#endif
+                     memset(&scratch, 0, sizeof(scratch));
+                     if (pb_decode_from_bytes(p.payload.bytes, p.payload.size, &meshtastic_Position_msg, &scratch)) {
+                         decoded = &scratch;
+@@ -714,4 +720,4 @@ void SerialModule::processWXSerial()
+ #endif
+     return;
+ }
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/src/mqtt/MQTT.cpp b/src/mqtt/MQTT.cpp
+index ad1368c5d66a951b0ff2b5bdaeb4a1eac910ff56..3a5ca9e1f3c0f4e2d7d081ad572d5ff59d09abcf 100644
+--- a/src/mqtt/MQTT.cpp
++++ b/src/mqtt/MQTT.cpp
+@@ -859,6 +859,7 @@ void MQTT::onSend(const meshtastic_MeshPacket &mp_encrypted, const meshtastic_Me
+ 
+ void MQTT::perhapsReportToMap()
+ {
++#ifndef PAGER_FAMILY_UI
+     if (!moduleConfig.mqtt.map_reporting_enabled || !moduleConfig.mqtt.map_report_settings.should_report_location ||
+         !(moduleConfig.mqtt.proxy_to_client_enabled || isConnectedDirectly()))
+         return;
+@@ -934,4 +935,5 @@ void MQTT::perhapsReportToMap()
+ 
+     // Update the last report time
+     last_report_to_map = millis();
++#endif
+ }

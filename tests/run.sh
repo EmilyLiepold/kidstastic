@@ -45,6 +45,17 @@ proto_flags=(-I "$source" -I "$source/mesh/generated" -I "$dependencies/Nanopb")
 "$cxx" "${flags[@]}" -I "$tests/channel/include" "${proto_flags[@]}" \
     "$source/graphics/PagerFamilyChannel.cpp" "$tests/channel/check.cpp" -o channel
 ./channel
+
+"$cxx" "${flags[@]}" -I "$source" \
+    "$source/graphics/PagerFamilyLocationData.cpp" "$tests/location-data/check.cpp" -o location-data
+./location-data
+
+"$cxx" "${flags[@]}" -I "$tests/location/include" "${proto_flags[@]}" \
+    "$source/graphics/PagerFamilyChannel.cpp" "$source/graphics/PagerFamilyLocationData.cpp" \
+    "$source/graphics/PagerFamilyLocation.cpp" "$tests/location/check.cpp" -o location
+./location
+
+bash "$tests/position-isolation/run.sh" "$firmware"
 "$cxx" "${flags[@]}" -I "$tests/alerts/include" "${proto_flags[@]}" \
     "$source/graphics/PagerFamilyAlerts.cpp" "$tests/alerts/check.cpp" -o alerts
 ./alerts
