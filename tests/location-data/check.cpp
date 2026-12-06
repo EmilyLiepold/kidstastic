@@ -80,7 +80,7 @@ void checkAgeAndReplay()
     assert(!cache.accept(1, {10000000, 0, UTC + 6}, NOW));
     assert(cache.accept(1, inbound, NOW));
     const auto first = location::describe(find(cache, 1), &own, NOW);
-    assert(first.ageSeconds == 280 && !first.stale && first.hasDistance);
+    assert(first.ageSeconds == 280 && first.reportAgeSeconds == 0 && !first.stale && first.hasDistance);
     assert(first.distanceMeters == 111195 && std::strcmp(first.direction, "N") == 0);
     assert(!cache.accept(1, inbound, {UTC + 1, MONOTONIC_MS + 1000}));
     assert(!cache.accept(1, {20000000, 0, UTC - 281}, {UTC + 2, MONOTONIC_MS + 2000}));
@@ -91,18 +91,76 @@ void checkAgeAndReplay()
     const auto stale = location::describe(stored, &own, {0, MONOTONIC_MS + 20000});
     assert(stale.ageSeconds == 300 && stale.stale && !stale.hasDistance);
     const auto utcAhead = location::describe(stored, &own, {UTC + 100, MONOTONIC_MS + 1000});
-    assert(utcAhead.ageSeconds == 380 && utcAhead.stale && !utcAhead.hasDistance);
+    assert(utcAhead.ageSeconds == 380 && utcAhead.reportAgeSeconds == 1 && utcAhead.stale && utcAhead.hasDistance);
     const auto rollback = location::describe(stored, &own, {UTC - 130, MONOTONIC_MS + 20000});
     assert(rollback.ageSeconds == 300 && rollback.stale && !rollback.hasDistance);
     const auto reboot = location::describe(stored, &own, {UTC, 1});
-    assert(reboot.ageSeconds == location::UNKNOWN_AGE_SECONDS && reboot.stale && !reboot.hasDistance);
+    assert(reboot.ageSeconds == location::UNKNOWN_AGE_SECONDS && reboot.reportAgeSeconds == location::UNKNOWN_AGE_SECONDS &&
+           reboot.stale && !reboot.hasDistance);
     const auto extreme = location::describe(stored, &own, {UTC, UINT64_MAX});
     assert(extreme.stale && extreme.ageSeconds == location::UNKNOWN_AGE_SECONDS - 1);
     assert(cache.accept(1, {10000000, 0, UTC + 5}, NOW));
     assert(find(cache, 1).position.sampleUtc == UTC + 5 && find(cache, 1).ageAtReceipt == 0);
     assert(cache.accept(2, {0, 0, UTC - 3600}, NOW));
     const auto staleArrival = location::describe(find(cache, 2), &own, NOW);
-    assert(staleArrival.ageSeconds == 3600 && staleArrival.stale && !staleArrival.hasDistance);
+    assert(staleArrival.ageSeconds == 3600 && staleArrival.stale && staleArrival.hasDistance);
+}
+
+void checkUntimedReports()
+{
+    Cache cache;
+    constexpr Position own{0, 0, UTC};
+    constexpr Position first{0, 10000000, 0};
+    constexpr Position latest{10000000, 0, 0};
+    assert(!cache.acceptUntimed(1, first, NOW.monotonicMs));
+    cache.setScope(1);
+    assert(!cache.acceptUntimed(0, first, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(UINT32_MAX, first, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(1, own, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(1, {900000001, 0, 0}, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(1, {0, -1800000001, 0}, NOW.monotonicMs));
+
+    assert(cache.acceptUntimed(1, first, NOW.monotonicMs));
+    const auto east = location::describe(find(cache, 1), &own, {UTC + 15, NOW.monotonicMs + 15000});
+    assert(east.ageSeconds == location::UNKNOWN_AGE_SECONDS && east.stale && east.reportAgeSeconds == 15);
+    assert(east.hasDistance && east.distanceMeters == 111195 && std::strcmp(east.direction, "E") == 0);
+    const auto noOwnFix = location::describe(find(cache, 1), nullptr, {0, NOW.monotonicMs + 15000});
+    assert(!noOwnFix.hasDistance && noOwnFix.reportAgeSeconds == 15);
+    const auto staleOwnFix = location::describe(find(cache, 1), &own, {UTC + 300, NOW.monotonicMs + 300000});
+    assert(!staleOwnFix.hasDistance && staleOwnFix.reportAgeSeconds == 300);
+
+    const Clock next{UTC + 20, NOW.monotonicMs + 20000};
+    assert(cache.accept(1, {0, 10000000, UTC}, next));
+    assert(cache.acceptUntimed(1, latest, next.monotonicMs + 1000));
+    assert(!cache.acceptUntimed(1, first, next.monotonicMs));
+    assert(!cache.accept(1, {0, 10000000, UTC}, next));
+    assert(!cache.accept(1, {0, 10000000, UTC - 1}, next));
+    const auto north = location::describe(find(cache, 1), &own, {UTC + 25, NOW.monotonicMs + 25000});
+    assert(north.stale && north.reportAgeSeconds == 4 && north.hasDistance && std::strcmp(north.direction, "N") == 0);
+
+    cache.defer(1, {0, 0, UTC + 20}, NOW.monotonicMs + 22000);
+    assert(!cache.finishDeferred({UTC + 25, NOW.monotonicMs + 25000}));
+    assert(find(cache, 1).position.latitudeI == latest.latitudeI && find(cache, 1).position.sampleUtc == 0);
+    assert(cache.accept(1, {0, 0, UTC + 20}, {UTC + 26, NOW.monotonicMs + 26000}));
+    assert(location::describe(find(cache, 1), &own, {UTC + 26, NOW.monotonicMs + 26000}).ageSeconds == 6);
+
+    cache.setScope(2);
+    assert(!has(cache, 1));
+    assert(cache.accept(1, {0, 0, UTC}, NOW));
+}
+
+void checkEvictedUntimedWatermark()
+{
+    Cache cache;
+    cache.setScope(1);
+    assert(cache.accept(1, {0, 0, UTC - 50}, NOW));
+    assert(cache.acceptUntimed(1, {0, 0, 0}, NOW.monotonicMs + 1000));
+    for (uint32_t sender = 2; sender <= location::MAX_LOCATIONS; ++sender)
+        assert(cache.accept(sender, {0, 0, UTC - 50 + sender}, NOW));
+    assert(!cache.acceptUntimed(90, {0, 0, 0}, NOW.monotonicMs));
+    assert(cache.accept(90, {0, 0, UTC}, NOW));
+    assert(!has(cache, 1) && has(cache, 90));
+    assert(!cache.accept(1, {0, 0, UTC - 50}, NOW));
 }
 
 void checkBoundAndScope()
@@ -174,10 +232,12 @@ void checkDeferredClock()
     cache.defer(42, fix, NOW.monotonicMs);
     cache.defer(42, staleOrReordered, NOW.monotonicMs + 5000);
     assert(find(cache, 42).position.sampleUtc == fix.sampleUtc);
-    assert(location::describe(find(cache, 42), &fix, {0, NOW.monotonicMs + 5000}).ageSeconds ==
-           location::UNKNOWN_AGE_SECONDS);
+    const auto deferred = location::describe(find(cache, 42), &fix, {UTC + 5, NOW.monotonicMs + 5000});
+    assert(deferred.ageSeconds == location::UNKNOWN_AGE_SECONDS && deferred.reportAgeSeconds == location::UNKNOWN_AGE_SECONDS &&
+           !deferred.hasDistance);
     assert(!cache.finishDeferred({UTC + 20, NOW.monotonicMs + 20000}));
-    assert(location::describe(find(cache, 42), &fix, {UTC + 20, NOW.monotonicMs + 20000}).ageSeconds == 25);
+    const auto validated = location::describe(find(cache, 42), &fix, {UTC + 20, NOW.monotonicMs + 20000});
+    assert(validated.ageSeconds == 25 && validated.reportAgeSeconds == 20 && validated.hasDistance);
 
     cache.defer(43, fix, NOW.monotonicMs);
     cache.finishDeferred({UTC + 120, NOW.monotonicMs + 120000});
@@ -191,6 +251,8 @@ int main()
 {
     checkWireFormat();
     checkAgeAndReplay();
+    checkUntimedReports();
+    checkEvictedUntimedWatermark();
     checkBoundAndScope();
     checkDistanceAndOwnFix();
     checkDeferredClock();

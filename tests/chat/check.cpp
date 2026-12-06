@@ -1200,8 +1200,8 @@ void checkFindFamily()
     fourth.num = 4;
     std::strcpy(fourth.user.long_name, fourthName.c_str());
     db.nodes.push_back(fourth);
-    fixes = {{1, 10, false, true, 460, "NE"}, {2, 615, true, true, 50, "S"},
-             {3, 45, false, true, 952, "N"},    {4, 28, false, true, 1496, "W"}};
+    fixes = {{1, 10, false, true, 460, "NE", 8}, {2, 615, true, true, 50, "S", 609},
+             {3, 45, false, true, 952, "N", 34}, {4, 28, false, true, 1496, "W", 27}};
     draw(Page::FindFamily);
     assert(snapshot.locations.size() == 4 && snapshot.locations[0].distance.empty());
     assert(receiveQueries == queriesWhileEmpty && snapshot.receiveStatus == location::ReceiveStatus::Waiting);
@@ -1209,17 +1209,33 @@ void checkFindFamily()
     ownFresh = true;
     draw(Page::FindFamily);
     assert(snapshot.ownFresh && snapshot.locations[0].distance == "460 m NE");
-    assert(snapshot.locations[1].distance.empty() && snapshot.locations[1].age == "Stale | 10 min ago");
+    assert(snapshot.locations[1].distance == "50 m S" && snapshot.locations[1].age == "Stale | 10 min ago");
     fixes[2].ageSeconds = UINT32_MAX;
+    fixes[2].stale = true;
+    fixes[2].reportAgeSeconds = 600;
     draw(Page::FindFamily);
-    assert(snapshot.locations[2].distance.empty() && snapshot.locations[2].age == "Fix time unknown");
+    assert(snapshot.locations[2].distance == "952 m N" && snapshot.locations[2].age == "Fix time unknown | At least 10 min old");
 #ifndef CONTROLLER_ONLY
     assert(textPosition("460 m NE", FONT_MEDIUM_LOCAL));
+    assert(!textPosition("Last report 460 m NE", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Last report 50 m S", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Last report 952 m N", FONT_MEDIUM_LOCAL));
     assert(textPosition("Stale | 10 min ago", FONT_SMALL_LOCAL));
-    assert(textPosition("Fix time unknown", FONT_SMALL_LOCAL));
+    assert(textPosition("Fix time unknown | At least 10 min old", FONT_SMALL_LOCAL));
     assert(!textPosition(fourthName, FONT_MEDIUM_LOCAL));
     writePreview("find-family.ppm");
 #endif
+    fixes[2].reportAgeSeconds = 0;
+    draw(Page::FindFamily);
+    assert(snapshot.locations[2].distance == "952 m N" && snapshot.locations[2].age == "Fix time unknown | Heard just now");
+    ownFresh = false;
+    draw(Page::FindFamily);
+    assert(std::all_of(snapshot.locations.begin(), snapshot.locations.end(), [](const auto &member) { return member.distance.empty(); }));
+#ifndef CONTROLLER_ONLY
+    assert(!textPosition("Last report", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Fix time unknown | Heard just now", FONT_SMALL_LOCAL));
+#endif
+    ownFresh = true;
     fixes[0].distanceMeters = 219;
     fixes[0].direction = "N";
     draw(Page::FindFamily);

@@ -1195,10 +1195,10 @@ index 0000000000000000000000000000000000000000..c4efa3fc932dcbb237e7e83028d88872
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..6eb034de949bd6ad658443b9011cb50abf5d8c28
+index 0000000000000000000000000000000000000000..9b8dee28bc89287fbfd83faadbb4901460a5fe22
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.cpp
-@@ -0,0 +1,889 @@
+@@ -0,0 +1,891 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2008,11 +2008,13 @@ index 0000000000000000000000000000000000000000..6eb034de949bd6ad658443b9011cb50a
 +            const int top = bodyTop + (i - first) * (rowHeight + gap);
 +            canvas.rounded(margin, top, screenWidth - 2 * margin, rowHeight, 6, line);
 +            canvas.rounded(margin + 1, top + 1, screenWidth - 2 * margin - 2, rowHeight - 2, 5, surface);
-+            const auto distance = displayText(member.distance);
++            auto distance = displayText(member.distance);
++            if (member.stale && !distance.empty())
++                distance.insert(0, u"Last report ");
 +            const int distanceWidth = textWidth(medium, distance);
 +            const auto name = fit(displayText(member.name), medium, right - margin - 24 - distanceWidth);
 +            canvas.text(margin + 12, top + 3, name, medium, foreground);
-+            canvas.text(right - distanceWidth, top + 3, distance, medium, primary);
++            canvas.text(right - distanceWidth, top + 3, distance, medium, member.stale ? caution : primary);
 +            const auto age = displayText(member.age);
 +            canvas.text(margin + 12, top + 23, age, small, member.stale ? caution : secondary);
 +        }
@@ -2166,10 +2168,10 @@ index 0000000000000000000000000000000000000000..b0193c8cc329312120c2b59d268cf35d
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..345964b5847ec0cc11307aafa51a4c4ea04c9eb0
+index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea53990945134
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,706 @@
+@@ -0,0 +1,714 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2424,18 +2426,26 @@ index 0000000000000000000000000000000000000000..345964b5847ec0cc11307aafa51a4c4e
 +    }
 +}
 +
-+std::string formatAge(uint32_t seconds, bool stale)
++std::string formatElapsed(uint32_t seconds)
 +{
-+    if (seconds == UINT32_MAX)
-+        return "Fix time unknown";
-+    std::string label = stale ? "Stale | " : "";
 +    if (seconds < 60)
-+        return label + std::to_string(seconds) + " sec ago";
++        return std::to_string(seconds) + " sec";
 +    if (seconds < 3600)
-+        return label + std::to_string(seconds / 60) + " min ago";
++        return std::to_string(seconds / 60) + " min";
 +    if (seconds < 86400)
-+        return label + std::to_string(seconds / 3600) + " hr ago";
-+    return label + std::to_string(seconds / 86400) + (seconds < 172800 ? " day ago" : " days ago");
++        return std::to_string(seconds / 3600) + " hr";
++    return std::to_string(seconds / 86400) + (seconds < 172800 ? " day" : " days");
++}
++
++std::string formatAge(const PagerFamilyLocation::FamilyMember &member)
++{
++    if (member.ageSeconds != UINT32_MAX)
++        return (member.stale ? "Stale | " : "") + formatElapsed(member.ageSeconds) + " ago";
++    if (member.reportAgeSeconds == UINT32_MAX)
++        return "Fix time unknown";
++    if (member.reportAgeSeconds == 0)
++        return "Fix time unknown | Heard just now";
++    return "Fix time unknown | At least " + formatElapsed(member.reportAgeSeconds) + " old";
 +}
 +
 +std::string formatDistance(uint32_t meters, const char *direction)
@@ -2463,8 +2473,8 @@ index 0000000000000000000000000000000000000000..345964b5847ec0cc11307aafa51a4c4e
 +    for (size_t i = 0; i < count; ++i) {
 +        const auto &member = members[i];
 +        const bool staleOrUntimed = member.stale || member.ageSeconds == UINT32_MAX;
-+        const bool comparable = ownFresh && !staleOrUntimed && member.hasDistance;
-+        locations.push_back({senderName(member.sender), formatAge(member.ageSeconds, member.stale),
++        const bool comparable = ownFresh && member.hasDistance;
++        locations.push_back({senderName(member.sender), formatAge(member),
 +                             comparable ? formatDistance(member.distanceMeters, member.direction) : std::string{}, staleOrUntimed});
 +    }
 +    return locations;
@@ -3417,10 +3427,10 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..3bc5eccaebc7056ef72241d3a2ce3715
  
 diff --git a/src/graphics/PagerFamilyLocation.cpp b/src/graphics/PagerFamilyLocation.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..aa33507edd240e3272df37a4eb31e55773a79364
+index 0000000000000000000000000000000000000000..2005cf325002777bb9224e7c5170b15e69474008
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.cpp
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,517 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -3836,7 +3846,8 @@ index 0000000000000000000000000000000000000000..aa33507edd240e3272df37a4eb31e557
 +        if (!entry.sender || (entry.position.sampleUtc && entry.ageAtReceipt == Data::UNKNOWN_AGE_SECONDS))
 +            continue;
 +        const auto view = Data::describe(entry, ownFresh ? &position : nullptr, now);
-+        members[count++] = {entry.sender, view.ageSeconds, view.stale, view.hasDistance, view.distanceMeters, view.direction};
++        members[count++] = {entry.sender, view.ageSeconds, view.stale, view.hasDistance,
++                            view.distanceMeters, view.direction, view.reportAgeSeconds};
 +    }
 +    return count;
 +}
@@ -3908,7 +3919,7 @@ index 0000000000000000000000000000000000000000..aa33507edd240e3272df37a4eb31e557
 +    if (stockPosition) {
 +        const auto result = PagerFamilyStockPosition::decode(packet, position);
 +        if (result == PagerFamilyStockPosition::DecodeResult::Untimed) {
-+            cache.noteUntimed(packet.from);
++            cache.acceptUntimed(packet.from, position, now.monotonicMs);
 +            lastReceiveStatus = ReceiveStatus::Waiting;
 +            return;
 +        }
@@ -3939,10 +3950,10 @@ index 0000000000000000000000000000000000000000..aa33507edd240e3272df37a4eb31e557
 +#endif
 diff --git a/src/graphics/PagerFamilyLocation.h b/src/graphics/PagerFamilyLocation.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..dc432fdeeea38b50db3861ee54f22795bec01fe6
+index 0000000000000000000000000000000000000000..73c26e2fe231713fbbd502b8198b1a6835c1e895
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,46 @@
 +#pragma once
 +
 +#include <cstddef>
@@ -3964,6 +3975,7 @@ index 0000000000000000000000000000000000000000..dc432fdeeea38b50db3861ee54f22795
 +    bool hasDistance;
 +    uint32_t distanceMeters;
 +    const char *direction;
++    uint32_t reportAgeSeconds = UINT32_MAX;
 +};
 +
 +bool shareEnabled();
@@ -3990,10 +4002,10 @@ index 0000000000000000000000000000000000000000..dc432fdeeea38b50db3861ee54f22795
 +} // namespace graphics::PagerFamilyLocation
 diff --git a/src/graphics/PagerFamilyLocationData.cpp b/src/graphics/PagerFamilyLocationData.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..92b80125a18a01000bfa98bc95578c8f4c1dd457
+index 0000000000000000000000000000000000000000..208319172abb3577a1ab646a685c0e136cd6c29a
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocationData.cpp
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,246 @@
 +#include "graphics/PagerFamilyLocationData.h"
 +#include <algorithm>
 +#include <cmath>
@@ -4014,11 +4026,15 @@ index 0000000000000000000000000000000000000000..92b80125a18a01000bfa98bc95578c8f
 +constexpr double ANGLE_SCALE = PI / (180.0 * 10000000.0);
 +constexpr double EARTH_RADIUS_METERS = 6371008.8;
 +
-+bool valid(const Position &position)
++bool validCoordinates(const Position &position)
 +{
 +    return position.latitudeI >= -MAX_LATITUDE_I && position.latitudeI <= MAX_LATITUDE_I &&
-+           position.longitudeI >= -MAX_LONGITUDE_I && position.longitudeI <= MAX_LONGITUDE_I &&
-+           position.sampleUtc >= MIN_VALID_UTC;
++           position.longitudeI >= -MAX_LONGITUDE_I && position.longitudeI <= MAX_LONGITUDE_I;
++}
++
++bool valid(const Position &position)
++{
++    return validCoordinates(position) && position.sampleUtc >= MIN_VALID_UTC;
 +}
 +
 +uint32_t sampleAge(const Position &position, uint32_t utc)
@@ -4129,6 +4145,13 @@ index 0000000000000000000000000000000000000000..92b80125a18a01000bfa98bc95578c8f
 +    locations.fill({});
 +}
 +
++Entry *Cache::find(uint32_t sender)
++{
++    const auto slot =
++        std::find_if(locations.begin(), locations.end(), [sender](const Entry &entry) { return entry.sender == sender; });
++    return slot == locations.end() ? nullptr : &*slot;
++}
++
 +bool Cache::accept(uint32_t sender, const Position &position, Clock now)
 +{
 +    const uint32_t age = sampleAge(position, now.utc);
@@ -4136,49 +4159,54 @@ index 0000000000000000000000000000000000000000..92b80125a18a01000bfa98bc95578c8f
 +        position.sampleUtc <= evictedSampleFloor)
 +        return false;
 +
-+    auto slot = std::find_if(locations.begin(), locations.end(), [sender](const Entry &entry) { return entry.sender == sender; });
-+    if (slot != locations.end()) {
-+        if (position.sampleUtc <= slot->position.sampleUtc)
++    auto *slot = find(sender);
++    if (slot) {
++        if (position.sampleUtc <= slot->lastTimedSampleUtc || position.sampleUtc < slot->position.sampleUtc)
 +            return false;
 +    } else {
-+        slot = std::find_if(locations.begin(), locations.end(), [](const Entry &entry) { return !entry.sender; });
-+        if (slot == locations.end()) {
-+            slot = std::min_element(locations.begin(), locations.end(), [](const Entry &a, const Entry &b) {
-+                return a.position.sampleUtc < b.position.sampleUtc;
++        slot = find(0);
++        if (!slot) {
++            slot = &*std::min_element(locations.begin(), locations.end(), [](const Entry &a, const Entry &b) {
++                return a.lastTimedSampleUtc < b.lastTimedSampleUtc;
 +            });
-+            if (position.sampleUtc <= slot->position.sampleUtc)
++            if (position.sampleUtc <= slot->lastTimedSampleUtc)
 +                return false;
 +            // Never reintroduce a replayed fix from an evicted sender.
-+            evictedSampleFloor = std::max(evictedSampleFloor, slot->position.sampleUtc);
++            evictedSampleFloor = std::max(evictedSampleFloor, slot->lastTimedSampleUtc);
 +        }
 +    }
-+    *slot = {sender, position, now.monotonicMs, age};
++    *slot = {sender, position, now.monotonicMs, age, position.sampleUtc, false};
 +    return true;
 +}
 +
-+void Cache::noteUntimed(uint32_t sender)
++bool Cache::acceptUntimed(uint32_t sender, const Position &position, uint64_t receivedMs)
 +{
-+    if (!scope || !sender || sender == std::numeric_limits<uint32_t>::max())
-+        return;
-+    const auto existing =
-+        std::find_if(locations.begin(), locations.end(), [sender](const Entry &entry) { return entry.sender == sender; });
-+    if (existing != locations.end())
-+        return;
-+    const auto vacant = std::find_if(locations.begin(), locations.end(), [](const Entry &entry) { return !entry.sender; });
-+    if (vacant != locations.end())
-+        vacant->sender = sender;
++    if (!scope || !sender || sender == std::numeric_limits<uint32_t>::max() || position.sampleUtc || !validCoordinates(position))
++        return false;
++
++    auto *slot = find(sender);
++    if (!slot)
++        slot = find(0);
++    if (!slot || receivedMs < slot->receivedMs)
++        return false;
++
++    *slot = {sender, position, receivedMs, UNKNOWN_AGE_SECONDS, slot->lastTimedSampleUtc, true};
++    return true;
 +}
 +
 +void Cache::defer(uint32_t sender, const Position &position, uint64_t receivedMs)
 +{
-+    if (!valid(position) || !scope || !sender || sender == std::numeric_limits<uint32_t>::max())
++    if (!valid(position) || !scope || !sender || sender == std::numeric_limits<uint32_t>::max() ||
++        position.sampleUtc <= evictedSampleFloor)
 +        return;
-+    noteUntimed(sender);
-+    const auto slot = std::find_if(locations.begin(), locations.end(), [sender](const Entry &entry) { return entry.sender == sender; });
-+    if (slot == locations.end() || (slot->position.sampleUtc && slot->ageAtReceipt != UNKNOWN_AGE_SECONDS) ||
-+        position.sampleUtc <= slot->position.sampleUtc)
++
++    auto *slot = find(sender);
++    if (!slot)
++        slot = find(0);
++    // Keep the accepted report visible until a replacement can be verified.
++    if (!slot || slot->lastTimedSampleUtc || slot->hasUntimedPosition || position.sampleUtc <= slot->position.sampleUtc)
 +        return;
-+    *slot = {sender, position, receivedMs, UNKNOWN_AGE_SECONDS};
++    *slot = {sender, position, receivedMs, UNKNOWN_AGE_SECONDS, 0, false};
 +}
 +
 +bool Cache::finishDeferred(Clock now)
@@ -4194,12 +4222,14 @@ index 0000000000000000000000000000000000000000..92b80125a18a01000bfa98bc95578c8f
 +        if (now.utc < MIN_VALID_UTC)
 +            continue;
 +        const auto age = sampleAge(entry.position, now.utc);
-+        if (age > MAX_ACCEPTED_AGE_SECONDS || entry.position.sampleUtc <= evictedSampleFloor) {
++        if (age > MAX_ACCEPTED_AGE_SECONDS || entry.position.sampleUtc <= evictedSampleFloor ||
++            entry.position.sampleUtc <= entry.lastTimedSampleUtc) {
 +            entry = {};
 +            rejectedTimestamp = true;
 +        } else {
-+            entry.ageAtReceipt = age;
-+            entry.receivedMs = now.monotonicMs;
++            const auto deferredSeconds = static_cast<uint32_t>((now.monotonicMs - entry.receivedMs) / 1000);
++            entry.ageAtReceipt = age - std::min(age, deferredSeconds);
++            entry.lastTimedSampleUtc = entry.position.sampleUtc;
 +        }
 +    }
 +    return rejectedTimestamp;
@@ -4210,7 +4240,13 @@ index 0000000000000000000000000000000000000000..92b80125a18a01000bfa98bc95578c8f
 +    View view;
 +    view.ageSeconds = elapsedAge(entry, now);
 +    view.stale = view.ageSeconds >= FRESH_SECONDS;
-+    if (!view.stale && ownPosition && isFresh(*ownPosition, now.utc))
++    if (!entry.sender || now.monotonicMs < entry.receivedMs ||
++        (view.ageSeconds == UNKNOWN_AGE_SECONDS && !entry.hasUntimedPosition))
++        return view;
++
++    const uint64_t elapsed = (now.monotonicMs - entry.receivedMs) / 1000;
++    view.reportAgeSeconds = static_cast<uint32_t>(std::min<uint64_t>(elapsed, UNKNOWN_AGE_SECONDS - 1));
++    if (ownPosition && isFresh(*ownPosition, now.utc))
 +        describeDistance(view, *ownPosition, entry.position);
 +    return view;
 +}
@@ -4218,10 +4254,10 @@ index 0000000000000000000000000000000000000000..92b80125a18a01000bfa98bc95578c8f
 +} // namespace graphics::PagerFamilyLocationData
 diff --git a/src/graphics/PagerFamilyLocationData.h b/src/graphics/PagerFamilyLocationData.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..bd11523a1a1a4509f240dbad73c1bf5eae9f3019
+index 0000000000000000000000000000000000000000..390d93eb260c53ed6c4c5bcc15d81c63e2b1f347
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocationData.h
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,70 @@
 +#pragma once
 +
 +#include <array>
@@ -4258,6 +4294,8 @@ index 0000000000000000000000000000000000000000..bd11523a1a1a4509f240dbad73c1bf5e
 +    Position position;
 +    uint64_t receivedMs = 0;
 +    uint32_t ageAtReceipt = 0;
++    uint32_t lastTimedSampleUtc = 0;
++    bool hasUntimedPosition = false;
 +};
 +
 +struct View {
@@ -4266,6 +4304,7 @@ index 0000000000000000000000000000000000000000..bd11523a1a1a4509f240dbad73c1bf5e
 +    bool hasDistance = false;
 +    uint32_t distanceMeters = 0;
 +    const char *direction = "";
++    uint32_t reportAgeSeconds = UNKNOWN_AGE_SECONDS;
 +};
 +
 +class Cache
@@ -4273,12 +4312,14 @@ index 0000000000000000000000000000000000000000..bd11523a1a1a4509f240dbad73c1bf5e
 +  public:
 +    void setScope(uint64_t token);
 +    bool accept(uint32_t sender, const Position &position, Clock now);
++    bool acceptUntimed(uint32_t sender, const Position &position, uint64_t receivedMs);
 +    void defer(uint32_t sender, const Position &position, uint64_t receivedMs);
 +    bool finishDeferred(Clock now);
-+    void noteUntimed(uint32_t sender);
 +    const std::array<Entry, MAX_LOCATIONS> &entries() const { return locations; }
 +
 +  private:
++    Entry *find(uint32_t sender);
++
 +    uint64_t scope = 0;
 +    uint32_t evictedSampleFloor = 0;
 +    std::array<Entry, MAX_LOCATIONS> locations{};
@@ -5173,7 +5214,7 @@ index cfbfbe1b5856172019735e378ed3d2fd95644c9e..887096c712da81b3b06e307e6a921ec2
       * Add SNR data to received messages
 diff --git a/src/graphics/PagerFamilyStockPosition.cpp b/src/graphics/PagerFamilyStockPosition.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..bca1d1a9743c54c131e633d2f682a6e9d23a0d5b
+index 0000000000000000000000000000000000000000..ece9e7b05948b8b62d8437c536fb3ed23c1f61fb
 --- /dev/null
 +++ b/src/graphics/PagerFamilyStockPosition.cpp
 @@ -0,0 +1,86 @@
@@ -5252,7 +5293,7 @@ index 0000000000000000000000000000000000000000..bca1d1a9743c54c131e633d2f682a6e9
 +        if (stock.latitude_i < -LATITUDE_LIMIT || stock.latitude_i > LATITUDE_LIMIT || stock.longitude_i < -LONGITUDE_LIMIT ||
 +            stock.longitude_i > LONGITUDE_LIMIT)
 +            return DecodeResult::Invalid;
-+        position = {};
++        position = {stock.latitude_i, stock.longitude_i, 0};
 +        return DecodeResult::Untimed;
 +    }
 +    const PagerFamilyLocationData::Position received{stock.latitude_i, stock.longitude_i, stock.timestamp};

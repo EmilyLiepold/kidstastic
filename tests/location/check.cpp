@@ -477,8 +477,9 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     location::receive(packet);
     std::array<location::FamilyMember, data::MAX_LOCATIONS> members{};
     bool ownFresh = false;
-    assert(location::list(members.data(), members.size(), ownFresh) == 1);
-    assert(members[0].ageSeconds == UINT32_MAX && !members[0].hasDistance && members[0].stale);
+    assert(location::list(members.data(), members.size(), ownFresh) == 1 && ownFresh);
+    assert(members[0].ageSeconds == UINT32_MAX && members[0].reportAgeSeconds == 0 && members[0].stale);
+    assert(members[0].hasDistance && members[0].distanceMeters > 0);
 
     phone.timestamp = UTC - 3;
     encodePhone();
@@ -488,11 +489,28 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     phone.timestamp = UTC - 8;
     encodePhone();
     location::receive(packet);
+    assert(location::list(members.data(), members.size(), ownFresh) == 1);
+    assert(members[0].ageSeconds == 3 && members[0].hasDistance);
     phone.timestamp = 0;
+    phone.latitude_i += 100000;
     encodePhone();
     location::receive(packet);
     assert(location::list(members.data(), members.size(), ownFresh) == 1);
-    assert(members[0].ageSeconds == 3 && members[0].hasDistance);
+    assert(members[0].ageSeconds == UINT32_MAX && members[0].hasDistance && members[0].stale);
+
+    const auto lastReportDistance = members[0].distanceMeters;
+    phone.timestamp = UTC - 3;
+    phone.latitude_i -= 100000;
+    encodePhone();
+    location::receive(packet);
+    timerUs += 600000000;
+    assert(location::list(members.data(), members.size(), ownFresh) == 1);
+    assert(members[0].ageSeconds == UINT32_MAX && members[0].reportAgeSeconds == 600 && members[0].stale);
+    assert(members[0].hasDistance && members[0].distanceMeters == lastReportDistance);
+    haveFix = false;
+    assert(location::list(members.data(), members.size(), ownFresh) == 1 && !ownFresh);
+    assert(members[0].reportAgeSeconds == 600 && !members[0].hasDistance);
+    haveFix = true;
     resetChannels(privateFixture(90));
     resetChannels(key);
     assert(memberCount() == 0);

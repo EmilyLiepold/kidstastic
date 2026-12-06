@@ -124,7 +124,7 @@ void checkStockReception()
     auto timeOnly = stockPacket(stock);
     timeOnly.rx_time = UTC + 900;
     decoded = FIX;
-    assert(codec::decode(timeOnly, decoded) == DecodeResult::Untimed && samePosition(decoded, {}));
+    assert(codec::decode(timeOnly, decoded) == DecodeResult::Untimed && samePosition(decoded, {500, -500, 0}));
     stock.longitude_i = -1800000001;
     rejected(stockPacket(stock));
     stock.longitude_i = -500;
