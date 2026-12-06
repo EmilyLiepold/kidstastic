@@ -221,6 +221,24 @@ std::optional<Position> textPosition(const std::string &label, const uint8_t *fo
     return shapePosition(std::move(ink));
 }
 
+std::vector<uint16_t> footerPixels(int left, int right)
+{
+    std::vector<uint16_t> pixels;
+    for (int y = 182; y < 218; ++y)
+        for (int x = left; x < right; ++x)
+            pixels.push_back(pixelAt(x, y));
+    return pixels;
+}
+
+void assertFooterHasNoInstructions()
+{
+    const std::array<std::string, 5> oldInstructions{
+        "Turn wheel to scroll", "Turn wheel to choose", "Press wheel to reply", "Backspace to", "Enter to review",
+    };
+    for (const auto &text : oldInstructions)
+        assert(!textPosition(text, FONT_SMALL_LOCAL));
+}
+
 std::optional<Position> emotePosition(const graphics::Emote &emote)
 {
     std::vector<Position> ink;
@@ -267,6 +285,12 @@ void checkFilteringAndAlignment()
     incoming("   ");
     draw(Page::Chat);
     assert(snapshot.messages.empty() && fakeScreen.wakeRequests == baseline);
+#ifndef CONTROLLER_ONLY
+    assertFooterHasNoInstructions();
+    const auto emptyLeft = footerPixels(16, 230);
+    assert(std::all_of(emptyLeft.begin(), emptyLeft.end(), [](uint16_t pixel) { return pixel == COLOR565(33, 34, 30); }));
+    assert(textPosition("Reply", FONT_MEDIUM_LOCAL));
+#endif
     incoming("First inbound");
     draw(Page::Chat);
     assert(snapshot.messages.size() == 1 && snapshot.messages.front().sender == "Alex");
@@ -321,6 +345,9 @@ void checkFilteringAndAlignment()
     assert(textPosition("Relayed on the mesh", FONT_SMALL_LOCAL));
     const auto reply = textPosition("Reply", FONT_MEDIUM_LOCAL);
     assert(reply && reply->x >= 347 && reply->y > 175);
+    assert(footerPixels(16, 230) == emptyLeft);
+    const auto replyPixels = footerPixels(360, 401);
+    assert(std::count(replyPixels.begin(), replyPixels.end(), COLOR565(36, 29, 19)) > 10);
     for (const auto *label : {"From Alex", "From you", "Received", "Sent", "Quick reply"}) {
         assert(!textPosition(label, FONT_LARGE_LOCAL));
         assert(!textPosition(label, FONT_MEDIUM_LOCAL));
@@ -355,6 +382,12 @@ void checkScrollingAndLayout()
 #ifndef CONTROLLER_ONLY
     assert(textPosition("Latest marker", FONT_MEDIUM_LOCAL));
     assert(!textPosition("Oldest marker", FONT_MEDIUM_LOCAL));
+    assertFooterHasNoInstructions();
+    const auto scrollingCue = footerPixels(16, 100);
+    assert(std::count(scrollingCue.begin(), scrollingCue.end(), COLOR565(198, 190, 165)) > 12);
+    assert(pixelAt(34, 192) == COLOR565(198, 190, 165));
+    assert(pixelAt(48, 192) == COLOR565(198, 190, 165));
+    assert(pixelAt(48, 205) == COLOR565(198, 190, 165));
     const auto reply = textPosition("Reply", FONT_MEDIUM_LOCAL);
     assert(reply && reply->y > 175);
 #endif
@@ -378,6 +411,8 @@ void checkScrollingAndLayout()
     assert(snapshot.unread && !snapshot.follow && snapshot.scroll == 0);
 #ifndef CONTROLLER_ONLY
     assert(textPosition("New message below", FONT_SMALL_LOCAL));
+    assertFooterHasNoInstructions();
+    assert(pixelAt(74, 202) == COLOR565(244, 196, 126));
     assert(textPosition("Reply", FONT_MEDIUM_LOCAL) == reply);
     writePreview("history.ppm");
 #endif
@@ -398,6 +433,7 @@ void checkScrollingAndLayout()
 #ifndef CONTROLLER_ONLY
     assert(textPosition("New arrival", FONT_MEDIUM_LOCAL));
     assert(!textPosition("New message below", FONT_SMALL_LOCAL));
+    assert(footerPixels(16, 100) == scrollingCue);
 #endif
     incoming("Queued after a new message");
     previous(2);
@@ -422,6 +458,10 @@ void checkTypingAndReconfiguration()
     select();
     draw(Page::Confirm);
     assert(snapshot.failed && fakeCanned.sent.size() == 1);
+#ifndef CONTROLLER_ONLY
+    const auto sendError = textPosition("Could not send", FONT_SMALL_LOCAL);
+    assert(sendError && sendError->x >= 120 && sendError->y > 176);
+#endif
     fakeCanned.failSend = false;
     select();
     draw(Page::Chat);
@@ -512,6 +552,10 @@ void checkNotifications()
     select();
     draw(Page::Notifications);
     assert(snapshot.settingsFailed && savedMode == alerts::Mode::Off && snapshot.alertMode == 0 && saveAttempts == 2);
+#ifndef CONTROLLER_ONLY
+    const auto settingsError = textPosition("Could not save", FONT_SMALL_LOCAL);
+    assert(settingsError && settingsError->x >= 120 && settingsError->y > 176);
+#endif
     failSettings = false;
     select();
     draw(Page::Reply);
@@ -530,6 +574,96 @@ void freshChat()
     ++channels.slots[2].settings.psk.bytes[0];
     draw(Page::Chat);
     assert(snapshot.messages.empty());
+}
+
+void checkControlCues()
+{
+    freshChat();
+#ifndef CONTROLLER_ONLY
+    const auto empty = footerPixels(16, 230);
+#endif
+    select();
+    draw(Page::Reply);
+#ifndef CONTROLLER_ONLY
+    assertFooterHasNoInstructions();
+    const auto menu = footerPixels(16, 230);
+    assert(menu != empty);
+    const auto vertical = footerPixels(16, 66);
+    assert(pixelAt(69, 199) == COLOR565(198, 190, 165));
+    assert(pixelAt(96, 201) == COLOR565(198, 190, 165));
+    assert(pixelAt(440, 38) == COLOR565(255, 210, 135));
+    assert(pixelAt(440, 72) == COLOR565(44, 45, 39));
+#endif
+    select();
+    draw(Page::Quick);
+#ifndef CONTROLLER_ONLY
+    assertFooterHasNoInstructions();
+    assert(footerPixels(16, 230) == menu);
+#endif
+    const auto *presets = fakeCanned.presets;
+    fakeCanned.presets = "Only reply";
+    draw(Page::Quick);
+    assert(snapshot.presets.size() == 1);
+#ifndef CONTROLLER_ONLY
+    const auto backOnly = footerPixels(16, 230);
+    assert(backOnly != menu && backOnly != empty);
+    assert(pixelAt(16, 199) == COLOR565(198, 190, 165));
+    assert(pixelAt(43, 201) == COLOR565(198, 190, 165));
+#endif
+    fakeCanned.presets = presets;
+
+    ui::resetToHome();
+    select();
+    next();
+    select();
+    draw(Page::Compose);
+#ifndef CONTROLLER_ONLY
+    assertFooterHasNoInstructions();
+    assert(footerPixels(16, 230) == backOnly);
+    const auto disabledReview = footerPixels(350, 465);
+    assert(!textPosition("Review", FONT_MEDIUM_LOCAL));
+#endif
+    const auto sent = fakeCanned.sent.size();
+    select();
+    draw(Page::Compose);
+    assert(snapshot.draft.empty() && fakeCanned.sent.size() == sent);
+    type("A reply for Family");
+    draw(Page::Compose);
+#ifndef CONTROLLER_ONLY
+    assertFooterHasNoInstructions();
+    assert(footerPixels(16, 230) != backOnly);
+    assert(pixelAt(16, 199) == COLOR565(198, 190, 165));
+    assert(pixelAt(43, 201) == COLOR565(33, 34, 30));
+    assert(footerPixels(350, 465) != disabledReview);
+    const auto review = textPosition("Review", FONT_MEDIUM_LOCAL);
+    assert(review && review->x > 345 && review->y > 176);
+#endif
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 0 && fakeCanned.sent.size() == sent);
+#ifndef CONTROLLER_ONLY
+    assertFooterHasNoInstructions();
+    assert(footerPixels(16, 66) != vertical);
+    assert(footerPixels(16, 230) != empty);
+    assert(pixelAt(41, 199) == COLOR565(198, 190, 165));
+    assert(pixelAt(56, 199) == COLOR565(198, 190, 165));
+#endif
+    next();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 1);
+    input(INPUT_BROKER_CANCEL);
+    draw(Page::Compose);
+    assert(fakeCanned.sent.size() == sent);
+
+    ui::resetToHome();
+    select();
+    next(2);
+    select();
+    draw(Page::Notifications);
+#ifndef CONTROLLER_ONLY
+    assertFooterHasNoInstructions();
+    assert(footerPixels(16, 230) == menu);
+#endif
 }
 
 void checkBattery()
@@ -825,6 +959,7 @@ int main()
     checkTypingAndReconfiguration();
     checkLongUnbrokenText();
     checkNotifications();
+    checkControlCues();
     checkBattery();
     checkWakeAndEviction();
     checkReviewCannotBeSkipped();
