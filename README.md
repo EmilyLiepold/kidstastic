@@ -10,7 +10,19 @@ Use a stock Meshtastic app to configure the radios and share a `Family` channel 
 
 ## Download and update
 
-Open **Releases** for a published firmware ZIP or a standalone **app-update** `.bin`. For an existing Meshtastic installation on a T-LoRa Pager with the stock partition layout, use the app-update file. Individual builds are available under **Actions → Build Family Pager**.
+### Update in your browser
+
+1. Plug your LilyGO T-LoRa Pager into your computer with a USB data cable. Disconnect its USB port in the Meshtastic web client if it is open.
+2. Open [Update Family Pager](https://espressif.github.io/esp-launchpad/?flashConfigURL=https%3A%2F%2Fgithub.com%2FEmilyLiepold%2Fmeshtastic-pager%2Freleases%2Flatest%2Fdownload%2Flaunchpad.toml&crossDomain=true) in desktop Chromium, Chrome, or Edge.
+3. In **Quick Start**, click **Connect**, select the Pager’s serial port, then click **Flash**.
+
+The bookmark follows the repository’s Latest release. This updates the app partition and keeps the existing Meshtastic settings, including the Family channel. Use it on a T-LoRa Pager that already runs Meshtastic and uses the stock partition layout.
+
+If the port does not appear, hold **BOOT**, tap **RST**, and release **BOOT**. Tap **RST** again after the flash finishes to restart the Pager. [LilyGO download mode guide](https://github.com/Xinyuan-LilyGO/LilyGoLib/blob/master/docs/lilygo-t-lora-pager.md#t-lora-pager-enter-download-mode)
+
+### Firmware files and clean installs
+
+Open **Releases** for a published firmware ZIP or a standalone **app-update** `.bin`. Individual builds are available under **Actions → Build Family Pager**.
 
 The stock ESP32 update script writes the app at `0x10000` and preserves the configuration. With the Pager's USB serial port selected, run it with `-p <port> -f <app-update.bin>`. [Meshtastic ESP32 update script](https://github.com/meshtastic/firmware/blob/v2.7.26.54e0d8d/bin/device-update.sh)
 
@@ -37,7 +49,7 @@ A patch conflict, a failed host test, or an invalid image fails the build before
 
 ## Publish a release
 
-Successful scheduled builds from `main` are eligible for automatic release. **Publish Family Pager Release** downloads and verifies the build artifact again before publishing. The release tag includes the Meshtastic tag and the patch checksum prefix, so a published build keeps its own versioned downloads.
+Successful scheduled builds from `main` are eligible for automatic release. **Publish Family Pager Release** downloads and verifies the build artifact again before publishing. The release tag includes the Meshtastic tag and the patch checksum prefix, so a published build keeps its own versioned downloads. Each release includes a browser flasher configuration, and each automatic publication updates GitHub’s Latest release.
 
 To publish an existing verified build, open **Actions → Publish Family Pager Release → Run workflow** and enter the numeric run ID from the build’s URL. The source run must be a successful **Build Family Pager** run on this repository’s `main` branch with an unexpired artifact. Pull request builds are excluded.
 

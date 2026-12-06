@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
+if ! { [[ $# -eq 1 && $1 =~ ^[1-9][0-9]*$ ]] || [[ $# -eq 4 && $1 == --launchpad-config ]]; }; then
     echo "Usage: scripts/publish-release.sh <source-build-run-id>" >&2
+    echo "       scripts/publish-release.sh --launchpad-config <owner/repo> <release-tag> <firmware-version>" >&2
     exit 2
 fi
 
 repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-exec python3 - "$repo_dir" "$1" <<'PY'
+exec python3 - "$repo_dir" "$@" <<'PY'
 import base64
 import hashlib
 import json
@@ -29,6 +30,9 @@ os.environ["GH_PROMPT_DISABLED"] = "1"
 BUILD_WORKFLOW = ".github/workflows/build.yml"
 TAG_PATTERN = r"v[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9][A-Za-z0-9._-]*)?"
 COMMIT_PATTERN = r"[0-9a-f]{40}"
+REPO_PATTERN = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+VERSION_PATTERN = r"([0-9]+\.[0-9]+\.[0-9]+)\.[0-9a-f]{7,40}"
+LAUNCHPAD_ASSET = "launchpad.toml"
 
 
 def require(condition, message):
@@ -107,6 +111,29 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def launchpad_config(repo, release_tag, firmware_version):
+    require(re.fullmatch(REPO_PATTERN, repo), "Repository must be owner/repo")
+    match = re.fullmatch(rf"family-pager-({TAG_PATTERN})-[0-9a-f]{{12}}", release_tag)
+    require(match, "Expected a Family Pager release tag")
+    version = re.fullmatch(VERSION_PATTERN, firmware_version)
+    require(version, "Expected a Meshtastic firmware version with a commit hash")
+    require(re.match(r"v([0-9]+\.[0-9]+\.[0-9]+)", match[1])[1] == version[1],
+            "Release tag and firmware version differ")
+    app = f"firmware-tlora-pager-family-{firmware_version}.bin"
+    url = f"https://cors-proxy.espressif.tools/?url=https://github.com/{repo}/releases/download/{release_tag}/{app}"
+    return f"""esp_toml_version = 1.0
+firmware_images_url = ""
+multipart = true
+supported_apps = ["Family Pager"]
+
+["Family Pager"]
+chipsets = ["ESP32-S3"]
+description = "Meshtastic {firmware_version} app update for the LilyGO T-LoRa Pager with the stock partition layout."
+image.esp32-s3.parts = ["{url}"]
+image.esp32-s3.addresses = ["0x10000"]
+"""
+
+
 def verify_provenance(bundle, upstream_tag, head_sha):
     subprocess.run([sys.executable, str(ROOT / "scripts/package.py"), "verify", str(bundle)], check=True)
     provenance = json.loads((bundle / "BUILD-PROVENANCE.json").read_text())
@@ -148,9 +175,11 @@ def release_state(release_tag, provenance, asset_names, source_commit):
     require(re.fullmatch(COMMIT_PATTERN, build_commit) and release_marker(provenance, build_commit) in (release.get("body") or ""),
             f"Published release {release_tag} has conflicting build provenance")
     assets = release["assets"]
+    actual_names = {asset["name"] for asset in assets}
+    expected_names = set(asset_names)
     require(
-        len(assets) == len(asset_names)
-        and {asset["name"] for asset in assets} == set(asset_names)
+        len(assets) == len(actual_names)
+        and actual_names in (expected_names, expected_names - {LAUNCHPAD_ASSET})
         and all(asset["state"] == "uploaded" and asset["size"] > 0 for asset in assets),
         f"Published release {release_tag} is missing complete release assets",
     )
@@ -163,39 +192,46 @@ def assemble_assets(bundle, directory, release_tag, provenance):
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zip_file:
         for member in sorted(bundle.iterdir()):
             zip_file.write(member, arcname=member.name)
-    app = bundle / f"firmware-tlora-pager-family-{provenance['firmware_version']}.bin"
+    version = provenance["firmware_version"]
+    app = bundle / f"firmware-tlora-pager-family-{version}.bin"
+    launchpad = directory / LAUNCHPAD_ASSET
+    launchpad.write_text(launchpad_config(GITHUB_REPO, release_tag, version))
     sums = directory / "SHA256SUMS"
-    sums.write_text("".join(f"{sha256(asset)}  {asset.name}\n" for asset in sorted((archive, app), key=lambda item: item.name)))
-    return archive, app, sums
+    files = sorted((archive, app, launchpad), key=lambda asset: asset.name)
+    sums.write_text("".join(f"{sha256(asset)}  {asset.name}\n" for asset in files))
+    return archive, app, launchpad, sums
 
 
 def publish(bundle, directory, run, provenance):
     upstream_tag = provenance["upstream_tag"]
     release_tag = f"family-pager-{upstream_tag}-{provenance['patch_sha256'][:12]}"
     app = f"firmware-tlora-pager-family-{provenance['firmware_version']}.bin"
-    asset_names = (f"{release_tag}.zip", app, "SHA256SUMS")
+    asset_names = (f"{release_tag}.zip", app, LAUNCHPAD_ASSET, "SHA256SUMS")
     published, tag_exists = release_state(release_tag, provenance, asset_names, run["head_sha"])
     if published:
         return
 
-    archive, app_file, sums = assemble_assets(bundle, directory, release_tag, provenance)
+    archive, app_file, launchpad, sums = assemble_assets(bundle, directory, release_tag, provenance)
     notes = directory / "RELEASE-NOTES.md"
     notes.write_text(
         f"Family Pager for the LilyGO T-LoRa Pager, built from Meshtastic {upstream_tag}.\n\n"
         "- **Full bundle** includes the factory image, app, LittleFS, manifest, and patched source.\n"
         "- **App update** is for an existing Meshtastic install with the stock Pager partition layout.\n"
-        "- **SHA256SUMS** verifies the ZIP and the standalone app; the ZIP includes checksums for its contents.\n\n"
+        "- **launchpad.toml** configures Espressif ESP Launchpad to flash the app update.\n"
+        "- **SHA256SUMS** verifies the ZIP, standalone app and Launchpad config. The ZIP includes checksums for its contents.\n\n"
         "The build passed host tests and image verification. Testing on physical Pager hardware is pending.\n\n"
         f"- [Build run and test logs](https://github.com/{GITHUB_REPO}/actions/runs/{RUN_ID})\n"
         f"- [Upstream Meshtastic release](https://github.com/meshtastic/firmware/releases/tag/{upstream_tag})\n\n"
         + release_marker(provenance, run["head_sha"]) + "\n"
     )
     tag_options = ("--verify-tag",) if tag_exists else ("--target", run["head_sha"])
+    latest_options = ("--latest",) if CALLER_EVENT == "workflow_run" else ()
     subprocess.run(
         [
             "gh", "release", "create", release_tag, "--repo", GITHUB_REPO,
-            *tag_options, "--title", f"Family Pager {upstream_tag}", "--notes-file", str(notes),
-            f"{archive}#Full firmware and source bundle", f"{app_file}#App update for an existing Pager", str(sums),
+            *tag_options, *latest_options, "--title", f"Family Pager {upstream_tag}", "--notes-file", str(notes),
+            f"{archive}#Full firmware and source bundle", f"{app_file}#App update for an existing Pager",
+            str(launchpad), str(sums),
         ],
         check=True,
     )
@@ -205,7 +241,7 @@ def publish(bundle, directory, run, provenance):
 
 
 def main():
-    require(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", GITHUB_REPO), "GITHUB_REPOSITORY must be owner/repo")
+    require(re.fullmatch(REPO_PATTERN, GITHUB_REPO), "GITHUB_REPOSITORY must be owner/repo")
     require(os.environ.get("GH_TOKEN"), "GH_TOKEN is required")
     run = source_run()
     artifact = find_artifact(run)
@@ -227,7 +263,10 @@ def main():
 
 
 try:
-    main()
+    if RUN_ID == "--launchpad-config":
+        print(launchpad_config(*sys.argv[3:]), end="")
+    else:
+        main()
 except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
     sys.exit(f"Error: {error}")
 PY
