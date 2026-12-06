@@ -396,17 +396,21 @@ void checkFilteringAndAlignment()
     next();
     select();
     draw(Page::Confirm);
-    assert(snapshot.draft == "On my way" && snapshot.selected == 0);
+    assert(snapshot.draft == "On my way" && snapshot.selected == 1);
+    previous();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 0);
     select();
     draw(Page::Quick);
     assert(fakeCanned.sent.empty());
     select();
+    input(INPUT_BROKER_BACK);
+    draw(Page::Quick);
+    select();
     previous();
+    select();
     draw(Page::Confirm);
-    assert(snapshot.selected == 0);
-    next();
-    draw(Page::Confirm);
-    assert(snapshot.selected == 1);
+    assert(snapshot.draft == "On my way" && snapshot.selected == 1 && fakeCanned.sent.empty());
     select();
     draw(Page::Chat);
     assert(fakeCanned.sent == std::vector<std::string>{"On my way"});
@@ -921,6 +925,9 @@ void checkReviewCannotBeSkipped()
     select();
     next();
     select();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 0 && fakeCanned.sent.size() == sends);
+    select();
     draw(Page::Compose);
     assert(fakeCanned.sent.size() == sends);
     select();
@@ -929,6 +936,9 @@ void checkReviewCannotBeSkipped()
     next();
     select();
     fakeScreen.overlayShowing = false;
+    draw(Page::Confirm);
+    assert(snapshot.selected == 0 && fakeCanned.sent.size() == sends);
+    select();
     draw(Page::Compose);
     assert(fakeCanned.sent.size() == sends);
     select();
@@ -1070,6 +1080,7 @@ void checkLocationControls()
     assert(findingChanges.back());
     select();
     draw(Page::Confirm);
+    assert(snapshot.selected == 1);
     previewStatus = location::ShareStatus::NoFix;
     draw(Page::Confirm);
     assert(snapshot.location == LocationStatus::NoFix && snapshot.gpsFixAgeMs == UINT32_MAX);
@@ -1089,7 +1100,6 @@ void checkLocationControls()
     assert(textPosition("GPS disabled", FONT_SMALL_LOCAL));
 #endif
     sentStatus = location::ShareStatus::NoFix;
-    next();
     select();
     draw(Page::Chat);
     assert(attachments == 2 && snapshot.messages.back().location == LocationStatus::NoFix);
