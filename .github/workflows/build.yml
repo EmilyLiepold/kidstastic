@@ -34,7 +34,6 @@ jobs:
     env:
       BASELINE_TAG: v2.7.26.54e0d8d
       BASELINE_COMMIT: 54e0d8d0ab2ff56b3a9ce967e53f79e49af560fb
-      PLATFORMIO_CORE_DIR: ${{ runner.temp }}/family-pager-platformio
 
     steps:
       - name: Resolve the upstream release
@@ -119,6 +118,7 @@ jobs:
         env:
           UPSTREAM_TAG: ${{ steps.release.outputs.tag }}
           EXPECTED_UPSTREAM_COMMIT: ${{ steps.release.outputs.expected_commit }}
+          PLATFORMIO_CORE_DIR: ${{ runner.temp }}/family-pager-platformio
           VALIDATE_HOST: '1'
         run: bash scripts/build.sh "$UPSTREAM_TAG" "$RUNNER_TEMP/family-pager-dist"
 
