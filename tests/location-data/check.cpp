@@ -165,11 +165,34 @@ void checkDistanceAndOwnFix()
     assert(opposite.hasDistance && opposite.distanceMeters == 20015114 && opposite.direction[0] == '\0');
 }
 
+void checkDeferredClock()
+{
+    Cache cache;
+    cache.setScope(1);
+    const Position fix{250000, 50000, UTC - 5};
+    const Position staleOrReordered{100000, 70000, UTC - 6};
+    cache.defer(42, fix, NOW.monotonicMs);
+    cache.defer(42, staleOrReordered, NOW.monotonicMs + 5000);
+    assert(find(cache, 42).position.sampleUtc == fix.sampleUtc);
+    assert(location::describe(find(cache, 42), &fix, {0, NOW.monotonicMs + 5000}).ageSeconds ==
+           location::UNKNOWN_AGE_SECONDS);
+    assert(!cache.finishDeferred({UTC + 20, NOW.monotonicMs + 20000}));
+    assert(location::describe(find(cache, 42), &fix, {UTC + 20, NOW.monotonicMs + 20000}).ageSeconds == 25);
+
+    cache.defer(43, fix, NOW.monotonicMs);
+    cache.finishDeferred({UTC + 120, NOW.monotonicMs + 120000});
+    assert(std::none_of(cache.entries().begin(), cache.entries().end(), [](const auto &entry) { return entry.sender == 43; }));
+    cache.defer(44, {250000, 50000, UTC + 100}, NOW.monotonicMs);
+    assert(cache.finishDeferred(NOW));
+    assert(std::none_of(cache.entries().begin(), cache.entries().end(), [](const auto &entry) { return entry.sender == 44; }));
+}
+
 int main()
 {
     checkWireFormat();
     checkAgeAndReplay();
     checkBoundAndScope();
     checkDistanceAndOwnFix();
+    checkDeferredClock();
     std::cout << "Family location wire format, age/replay, cache scope, and compass checks passed\n";
 }

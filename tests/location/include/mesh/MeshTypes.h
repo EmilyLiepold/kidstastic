@@ -10,6 +10,7 @@ constexpr int ERRNO_NO_INTERFACES = 33;
 enum RxSource { RX_SRC_LOCAL, RX_SRC_RADIO, RX_SRC_USER };
 
 inline bool isFromUs(const meshtastic_MeshPacket *packet) { return packet->from == 0 || packet->from == LOCAL_NODE; }
+inline bool isToUs(const meshtastic_MeshPacket *packet) { return packet->to == LOCAL_NODE; }
 
 struct PacketPool {
     int released = 0;

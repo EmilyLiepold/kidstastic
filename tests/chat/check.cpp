@@ -54,6 +54,8 @@ bool sharing = false;
 bool failShareSave = false;
 bool ownFresh = false;
 bool locationTimeReady = true;
+location::ReceiveStatus receiveState = location::ReceiveStatus::Waiting;
+int receiveQueries = 0;
 location::ShareStatus previewStatus = location::ShareStatus::Ready;
 location::ShareStatus sentStatus = location::ShareStatus::Queued;
 uint32_t previewAge = 4062;
@@ -112,6 +114,11 @@ size_t location::list(FamilyMember *members, size_t capacity, bool &current)
 }
 void location::setFinding(bool finding) { findingChanges.push_back(finding); }
 bool location::receiveTimeReady() { return locationTimeReady; }
+location::ReceiveStatus location::receiveStatus()
+{
+    ++receiveQueries;
+    return receiveState;
+}
 
 struct FrameSnapshot {
     Page page{};
@@ -134,6 +141,7 @@ struct FrameSnapshot {
     bool ownFresh = false;
     uint32_t gpsFixAgeMs = UINT32_MAX;
     bool locationTimeReady = true;
+    location::ReceiveStatus receiveStatus = location::ReceiveStatus::Waiting;
 } snapshot;
 
 namespace graphics::PagerFamilyChatView
@@ -163,7 +171,7 @@ int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
                 frame.scrollY, maxScroll, frame.followLatest, frame.unread, frame.sendFailed,
                 frame.alertMode, frame.settingsFailed, frame.batteryPercent, frame.charging, frame.shareLocation, frame.location,
                 frame.locations ? *frame.locations : std::vector<LocationRow>{}, frame.ownLocationFresh, frame.gpsFixAgeMs,
-                frame.locationTimeReady};
+                frame.locationTimeReady, frame.receiveStatus};
     return maxScroll;
 }
 }
@@ -1139,9 +1147,10 @@ void checkFindFamily()
     assert(textPosition("Share a location from another Family radio.", FONT_SMALL_LOCAL));
     assert(textPosition("No current GPS fix", FONT_SMALL_LOCAL));
 #endif
+    receiveState = location::ReceiveStatus::TimeRequired;
     locationTimeReady = false;
     draw(Page::FindFamily);
-    assert(!snapshot.locationTimeReady);
+    assert(!snapshot.locationTimeReady && snapshot.receiveStatus == location::ReceiveStatus::TimeRequired);
 #ifndef CONTROLLER_ONLY
     const auto waiting = textPosition("Waiting for GPS time", FONT_SMALL_LOCAL);
     assert(waiting && waiting->x > 260 && waiting->y < 26);
@@ -1150,6 +1159,31 @@ void checkFindFamily()
     assert(!textPosition("Share a location from another Family radio.", FONT_SMALL_LOCAL));
 #endif
     locationTimeReady = true;
+    draw(Page::FindFamily);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Ready for a fresh fix", FONT_SMALL_LOCAL));
+#endif
+    constexpr struct {
+        location::ReceiveStatus state;
+        const char *status;
+        const char *hint;
+    } diagnosticCases[]{
+        {location::ReceiveStatus::Blocked, "Family position blocked", "Use a unique Family key and turn off Family MQTT."},
+        {location::ReceiveStatus::TimestampRejected, "Fix time rejected", "Send a fresh fix and check the sender's clock."},
+        {location::ReceiveStatus::MissingFix, "Sender has no usable fix", "Check the sender's radio GPS or phone location."},
+    };
+    for (const auto &diagnostic : diagnosticCases) {
+        receiveState = diagnostic.state;
+        draw(Page::FindFamily);
+        assert(snapshot.receiveStatus == diagnostic.state);
+#ifndef CONTROLLER_ONLY
+        const auto status = textPosition(diagnostic.status, FONT_SMALL_LOCAL);
+        assert(status && status->x > 260 && status->y < 26);
+        assert(textPosition(diagnostic.hint, FONT_SMALL_LOCAL));
+        assert(!textPosition("No current GPS fix", FONT_SMALL_LOCAL));
+#endif
+    }
+    const int queriesWhileEmpty = receiveQueries;
 
     const std::string fourthName = "A fourth family member";
     meshtastic_NodeInfoLite fourth;
@@ -1160,6 +1194,7 @@ void checkFindFamily()
              {3, 45, false, true, 952, "N"},    {4, 28, false, true, 1496, "W"}};
     draw(Page::FindFamily);
     assert(snapshot.locations.size() == 4 && snapshot.locations[0].distance.empty());
+    assert(receiveQueries == queriesWhileEmpty && snapshot.receiveStatus == location::ReceiveStatus::Waiting);
 
     ownFresh = true;
     draw(Page::FindFamily);
@@ -1198,6 +1233,7 @@ void checkFindFamily()
     assert((findingChanges == std::vector<bool>{true, false, true, false, true, false}));
     fixes.clear();
     ownFresh = false;
+    receiveState = location::ReceiveStatus::Waiting;
 }
 
 void checkRandomizedInteractions()

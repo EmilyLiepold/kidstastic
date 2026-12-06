@@ -1195,10 +1195,10 @@ index 0000000000000000000000000000000000000000..c4efa3fc932dcbb237e7e83028d88872
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..55e50bcc3425d943fb4b5baccf7d248a183d8f5a
+index 0000000000000000000000000000000000000000..6eb034de949bd6ad658443b9011cb50abf5d8c28
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.cpp
-@@ -0,0 +1,864 @@
+@@ -0,0 +1,889 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -1958,22 +1958,47 @@ index 0000000000000000000000000000000000000000..55e50bcc3425d943fb4b5baccf7d248a
 +        canvas.text(noticeLeft + 7, footerTop + 16, u"Could not save", small, caution);
 +}
 +
++struct FindDiagnostic {
++    std::u16string_view status;
++    std::u16string_view hint;
++};
++
++FindDiagnostic findDiagnostic(const Frame &frame, bool empty)
++{
++    using Status = PagerFamilyLocation::ReceiveStatus;
++    constexpr FindDiagnostic needsClock{u"Waiting for GPS time", u"Enable GPS and move into open sky."};
++    constexpr std::u16string_view shareHint = u"Share a location from another Family radio.";
++    if (empty) {
++        switch (frame.receiveStatus) {
++        case Status::Blocked:
++            return {u"Family position blocked", u"Use a unique Family key and turn off Family MQTT."};
++        case Status::TimestampRejected:
++            return {u"Fix time rejected", u"Send a fresh fix and check the sender's clock."};
++        case Status::MissingFix:
++            return {u"Sender has no usable fix", u"Check the sender's radio GPS or phone location."};
++        case Status::TimeRequired:
++            return frame.locationTimeReady ? FindDiagnostic{u"Ready for a fresh fix", shareHint} : needsClock;
++        case Status::Waiting:
++            break;
++        }
++    }
++    if (!frame.locationTimeReady)
++        return needsClock;
++    return {frame.ownLocationFresh ? std::u16string_view{} : u"No current GPS fix", shareHint};
++}
++
 +void paintFindFamily(Canvas &canvas, const Frame &frame)
 +{
 +    titleBar(canvas, u"Find Family");
-+    if (!frame.locationTimeReady || !frame.ownLocationFresh) {
-+        const std::u16string_view status = frame.locationTimeReady ? u"No current GPS fix" : u"Waiting for GPS time";
-+        canvas.text(screenWidth - margin - textWidth(small, status), 7, status, small, caution);
-+    }
 +    const int count = frame.locations ? static_cast<int>(frame.locations->size()) : 0;
++    const auto diagnostic = findDiagnostic(frame, count == 0);
++    if (!diagnostic.status.empty())
++        canvas.text(screenWidth - margin - textWidth(small, diagnostic.status), 7, diagnostic.status, small, caution);
 +    const int maximum = std::max(0, count - FIND_VISIBLE_ROWS);
 +    const int first = std::clamp(frame.selected, 0, maximum);
 +    if (count == 0) {
 +        canvas.text(margin, 54, u"No Family locations yet", medium, foreground);
-+        canvas.text(margin, 81,
-+                    frame.locationTimeReady ? u"Share a location from another Family radio."
-+                                            : u"Enable GPS and move into open sky.",
-+                    small, secondary);
++        canvas.text(margin, 81, diagnostic.hint, small, secondary);
 +    } else {
 +        constexpr int rowHeight = 41;
 +        constexpr int gap = 4;
@@ -2065,14 +2090,15 @@ index 0000000000000000000000000000000000000000..55e50bcc3425d943fb4b5baccf7d248a
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.h b/src/graphics/PagerFamilyChatView.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..907f88d4140fd0b536d9df1901c6adfaff75a115
+index 0000000000000000000000000000000000000000..b0193c8cc329312120c2b59d268cf35d279ad664
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.h
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,70 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
 +
++#include "graphics/PagerFamilyLocation.h"
 +#include <OLEDDisplay.h>
 +#include <cstddef>
 +#include <cstdint>
@@ -2129,6 +2155,7 @@ index 0000000000000000000000000000000000000000..907f88d4140fd0b536d9df1901c6adfa
 +    bool ownLocationFresh = false;
 +    uint32_t gpsFixAgeMs = UINT32_MAX;
 +    bool locationTimeReady = true;
++    PagerFamilyLocation::ReceiveStatus receiveStatus = PagerFamilyLocation::ReceiveStatus::Waiting;
 +};
 +
 +// Chat layout records each measured bubble's height including its gap and returns the maximum scroll offset.
@@ -2139,10 +2166,10 @@ index 0000000000000000000000000000000000000000..907f88d4140fd0b536d9df1901c6adfa
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..d29e610cd8e2954df6263fdcc2d1e0cc07030131
+index 0000000000000000000000000000000000000000..abf858f5fecfea35c0568724693a855a749b4203
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,702 @@
+@@ -0,0 +1,705 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2801,6 +2828,8 @@ index 0000000000000000000000000000000000000000..d29e610cd8e2954df6263fdcc2d1e0cc
 +    uint32_t gpsFixAgeMs = UINT32_MAX;
 +    const auto location = isLocationPreparation(page) ? locationStatus(PagerFamilyLocation::preview(familyChannel, &gpsFixAgeMs))
 +                                                      : LocationStatus::Off;
++    const auto receiveStatus = page == Page::FindFamily && locations.empty() ? PagerFamilyLocation::receiveStatus()
++                                                                           : PagerFamilyLocation::ReceiveStatus::Waiting;
 +    const PagerFamilyChatView::Frame frame{page,
 +                                         messages,
 +                                         presets,
@@ -2820,7 +2849,8 @@ index 0000000000000000000000000000000000000000..d29e610cd8e2954df6263fdcc2d1e0cc
 +                                         &locations,
 +                                         ownFresh,
 +                                         gpsFixAgeMs,
-+                                         page != Page::FindFamily || PagerFamilyLocation::receiveTimeReady()};
++                                         page != Page::FindFamily || PagerFamilyLocation::receiveTimeReady(),
++                                         receiveStatus};
 +    const int maxScrollY = PagerFamilyChatView::drawFrame(display, x, y, frame);
 +    if (page == Page::Confirm && !frame.showStockOverlay)
 +        view.confirmShown = true;
@@ -3386,10 +3416,10 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..3bc5eccaebc7056ef72241d3a2ce3715
  
 diff --git a/src/graphics/PagerFamilyLocation.cpp b/src/graphics/PagerFamilyLocation.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..9ef2e267f6257e1ec2f2682594dff59d58ca1af4
+index 0000000000000000000000000000000000000000..aa33507edd240e3272df37a4eb31e55773a79364
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.cpp
-@@ -0,0 +1,486 @@
+@@ -0,0 +1,516 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -3455,6 +3485,7 @@ index 0000000000000000000000000000000000000000..9ef2e267f6257e1ec2f2682594dff59d
 +Channel activeChannel;
 +uint64_t generation = 0;
 +Data::Cache cache;
++ReceiveStatus lastReceiveStatus = ReceiveStatus::Waiting;
 +std::array<TextBinding, 4> textBindings{};
 +size_t nextBinding = 0;
 +PendingPosition pendingRecord;
@@ -3525,6 +3556,7 @@ index 0000000000000000000000000000000000000000..9ef2e267f6257e1ec2f2682594dff59d
 +        transmissions = {};
 +        nextTransmission = 0;
 +        cache.setScope(candidate.index >= 0 ? generation : 0);
++        lastReceiveStatus = ReceiveStatus::Waiting;
 +    }
 +    return activeChannel.index >= 0 ? generation : 0;
 +}
@@ -3776,6 +3808,17 @@ index 0000000000000000000000000000000000000000..9ef2e267f6257e1ec2f2682594dff59d
 +    return getFamilyGpsTime() != 0;
 +}
 +
++ReceiveStatus receiveStatus()
++{
++    const bool timeReady = receiveTimeReady();
++    concurrency::LockGuard guard(&stateLock());
++    if (!syncChannel())
++        return ReceiveStatus::Blocked;
++    if (lastReceiveStatus == ReceiveStatus::Waiting || lastReceiveStatus == ReceiveStatus::TimeRequired)
++        return timeReady ? ReceiveStatus::Waiting : ReceiveStatus::TimeRequired;
++    return lastReceiveStatus;
++}
++
 +size_t list(FamilyMember *members, size_t capacity, bool &ownFresh)
 +{
 +    Data::Position position;
@@ -3783,11 +3826,13 @@ index 0000000000000000000000000000000000000000..9ef2e267f6257e1ec2f2682594dff59d
 +    const auto now = clock();
 +    concurrency::LockGuard guard(&stateLock());
 +    syncChannel();
++    if (cache.finishDeferred(now))
++        lastReceiveStatus = ReceiveStatus::TimestampRejected;
 +    size_t count = 0;
 +    for (const auto &entry : cache.entries()) {
 +        if (count == capacity)
 +            break;
-+        if (!entry.sender)
++        if (!entry.sender || (entry.position.sampleUtc && entry.ageAtReceipt == Data::UNKNOWN_AGE_SECONDS))
 +            continue;
 +        const auto view = Data::describe(entry, ownFresh ? &position : nullptr, now);
 +        members[count++] = {entry.sender, view.ageSeconds, view.stale, view.hasDistance, view.distanceMeters, view.direction};
@@ -3851,19 +3896,34 @@ index 0000000000000000000000000000000000000000..9ef2e267f6257e1ec2f2682594dff59d
 +    const auto now = clock();
 +    concurrency::LockGuard guard(&stateLock());
 +    if (!syncChannel() || isFromUs(&packet) || !packet.from || packet.from == NODENUM_BROADCAST || !packet.id ||
-+        packet.to != NODENUM_BROADCAST || packet.pki_encrypted || packet.via_mqtt ||
++        packet.pki_encrypted || packet.via_mqtt ||
 +        packet.channel != static_cast<uint32_t>(activeChannel.index))
 +        return;
++    const bool stockPosition = isPosition(packet);
++    if (packet.to != NODENUM_BROADCAST && !(stockPosition && isToUs(&packet)))
++        return;
++    cache.finishDeferred(now);
 +    Data::Position position;
-+    if (isPosition(packet)) {
++    if (stockPosition) {
 +        const auto result = PagerFamilyStockPosition::decode(packet, position);
-+        if (result == PagerFamilyStockPosition::DecodeResult::Timed)
-+            cache.accept(packet.from, position, now);
-+        else if (result == PagerFamilyStockPosition::DecodeResult::Untimed)
++        if (result == PagerFamilyStockPosition::DecodeResult::Untimed) {
 +            cache.noteUntimed(packet.from);
-+    } else if (authenticLegacyRecord(packet, activeChannel) &&
-+               Data::decode(packet.decoded.payload.bytes + sizeof(magic), std::tuple_size<Data::Payload>::value, position)) {
-+        cache.accept(packet.from, position, now);
++            lastReceiveStatus = ReceiveStatus::Waiting;
++            return;
++        }
++        if (result == PagerFamilyStockPosition::DecodeResult::Invalid) {
++            lastReceiveStatus = ReceiveStatus::MissingFix;
++            return;
++        }
++    } else if (!authenticLegacyRecord(packet, activeChannel) ||
++               !Data::decode(packet.decoded.payload.bytes + sizeof(magic), std::tuple_size<Data::Payload>::value, position)) {
++        return;
++    }
++    if (!now.utc) {
++        cache.defer(packet.from, position, now.monotonicMs);
++        lastReceiveStatus = ReceiveStatus::TimeRequired;
++    } else {
++        lastReceiveStatus = cache.accept(packet.from, position, now) ? ReceiveStatus::Waiting : ReceiveStatus::TimestampRejected;
 +    }
 +}
 +
@@ -3878,10 +3938,10 @@ index 0000000000000000000000000000000000000000..9ef2e267f6257e1ec2f2682594dff59d
 +#endif
 diff --git a/src/graphics/PagerFamilyLocation.h b/src/graphics/PagerFamilyLocation.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..fbe086dcb288ad9194a973ec04a9e43a5db53755
+index 0000000000000000000000000000000000000000..dc432fdeeea38b50db3861ee54f22795bec01fe6
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,45 @@
 +#pragma once
 +
 +#include <cstddef>
@@ -3894,6 +3954,7 @@ index 0000000000000000000000000000000000000000..fbe086dcb288ad9194a973ec04a9e43a
 +{
 +
 +enum class ShareStatus { Off, Ready, Queued, NoFix, Stale, Blocked, QueueFailed, GpsDisabled, Transmitted, TxFailed, TxUnconfirmed };
++enum class ReceiveStatus { Waiting, TimeRequired, Blocked, TimestampRejected, MissingFix };
 +
 +struct FamilyMember {
 +    uint32_t sender;
@@ -3912,6 +3973,7 @@ index 0000000000000000000000000000000000000000..fbe086dcb288ad9194a973ec04a9e43a
 +ShareStatus transmissionStatus(uint32_t textId);
 +void setFinding(bool finding);
 +bool receiveTimeReady();
++ReceiveStatus receiveStatus();
 +size_t list(FamilyMember *members, size_t capacity, bool &ownFresh);
 +
 +// These hooks are only for the local LoRa router. Never deliver these records to generic modules.
@@ -3927,10 +3989,10 @@ index 0000000000000000000000000000000000000000..fbe086dcb288ad9194a973ec04a9e43a
 +} // namespace graphics::PagerFamilyLocation
 diff --git a/src/graphics/PagerFamilyLocationData.cpp b/src/graphics/PagerFamilyLocationData.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..574b78cbf63984e72badd97a8925ba3710497a79
+index 0000000000000000000000000000000000000000..92b80125a18a01000bfa98bc95578c8f4c1dd457
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocationData.cpp
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,222 @@
 +#include "graphics/PagerFamilyLocationData.h"
 +#include <algorithm>
 +#include <cmath>
@@ -3946,6 +4008,7 @@ index 0000000000000000000000000000000000000000..574b78cbf63984e72badd97a8925ba37
 +constexpr uint32_t MIN_VALID_UTC = 946684800;
 +constexpr uint32_t FUTURE_SKEW_SECONDS = 5;
 +constexpr uint32_t MAX_ACCEPTED_AGE_SECONDS = 3600;
++constexpr uint64_t MAX_CLOCK_WAIT_MS = 120000;
 +constexpr double PI = 3.14159265358979323846;
 +constexpr double ANGLE_SCALE = PI / (180.0 * 10000000.0);
 +constexpr double EARTH_RADIUS_METERS = 6371008.8;
@@ -3989,7 +4052,8 @@ index 0000000000000000000000000000000000000000..574b78cbf63984e72badd97a8925ba37
 +
 +uint32_t elapsedAge(const Entry &entry, Clock now)
 +{
-+    if (!entry.sender || !valid(entry.position) || now.monotonicMs < entry.receivedMs)
++    if (!entry.sender || !valid(entry.position) || entry.ageAtReceipt == UNKNOWN_AGE_SECONDS ||
++        now.monotonicMs < entry.receivedMs)
 +        return UNKNOWN_AGE_SECONDS;
 +
 +    const uint64_t elapsed = (now.monotonicMs - entry.receivedMs) / 1000;
@@ -4104,6 +4168,42 @@ index 0000000000000000000000000000000000000000..574b78cbf63984e72badd97a8925ba37
 +        vacant->sender = sender;
 +}
 +
++void Cache::defer(uint32_t sender, const Position &position, uint64_t receivedMs)
++{
++    if (!valid(position) || !scope || !sender || sender == std::numeric_limits<uint32_t>::max())
++        return;
++    noteUntimed(sender);
++    const auto slot = std::find_if(locations.begin(), locations.end(), [sender](const Entry &entry) { return entry.sender == sender; });
++    if (slot == locations.end() || (slot->position.sampleUtc && slot->ageAtReceipt != UNKNOWN_AGE_SECONDS) ||
++        position.sampleUtc <= slot->position.sampleUtc)
++        return;
++    *slot = {sender, position, receivedMs, UNKNOWN_AGE_SECONDS};
++}
++
++bool Cache::finishDeferred(Clock now)
++{
++    bool rejectedTimestamp = false;
++    for (auto &entry : locations) {
++        if (!entry.sender || entry.ageAtReceipt != UNKNOWN_AGE_SECONDS || !entry.position.sampleUtc)
++            continue;
++        if (now.monotonicMs < entry.receivedMs || now.monotonicMs - entry.receivedMs >= MAX_CLOCK_WAIT_MS) {
++            entry = {};
++            continue;
++        }
++        if (now.utc < MIN_VALID_UTC)
++            continue;
++        const auto age = sampleAge(entry.position, now.utc);
++        if (age > MAX_ACCEPTED_AGE_SECONDS || entry.position.sampleUtc <= evictedSampleFloor) {
++            entry = {};
++            rejectedTimestamp = true;
++        } else {
++            entry.ageAtReceipt = age;
++            entry.receivedMs = now.monotonicMs;
++        }
++    }
++    return rejectedTimestamp;
++}
++
 +View describe(const Entry &entry, const Position *ownPosition, Clock now)
 +{
 +    View view;
@@ -4117,10 +4217,10 @@ index 0000000000000000000000000000000000000000..574b78cbf63984e72badd97a8925ba37
 +} // namespace graphics::PagerFamilyLocationData
 diff --git a/src/graphics/PagerFamilyLocationData.h b/src/graphics/PagerFamilyLocationData.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..f71fcc3faea4395100d2d96b929487951d8da8d4
+index 0000000000000000000000000000000000000000..bd11523a1a1a4509f240dbad73c1bf5eae9f3019
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocationData.h
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,65 @@
 +#pragma once
 +
 +#include <array>
@@ -4172,6 +4272,8 @@ index 0000000000000000000000000000000000000000..f71fcc3faea4395100d2d96b92948795
 +  public:
 +    void setScope(uint64_t token);
 +    bool accept(uint32_t sender, const Position &position, Clock now);
++    void defer(uint32_t sender, const Position &position, uint64_t receivedMs);
++    bool finishDeferred(Clock now);
 +    void noteUntimed(uint32_t sender);
 +    const std::array<Entry, MAX_LOCATIONS> &entries() const { return locations; }
 +

@@ -211,6 +211,7 @@ meshtastic_MeshPacket checkSend(const CryptoKey &key)
     uint64_t scope = location::shareScope(FAMILY);
     uint32_t age = 0;
     assert(scope && location::preview(FAMILY, &age) == ShareStatus::Ready && age == fixAgeMs);
+    assert(location::receiveStatus() == location::ReceiveStatus::Waiting);
     assert(location::preview(OTHER, &age) == ShareStatus::Blocked && age == UINT32_MAX);
     gpsEnabled = false;
     assert(location::preview(FAMILY, &age) == ShareStatus::GpsDisabled && age == UINT32_MAX);
@@ -435,8 +436,12 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     assert(!location::receiveTimeReady());
     location::receive(packet);
     assert(memberCount() == 0);
+    assert(location::receiveStatus() == location::ReceiveStatus::TimeRequired);
     gpsUtc = UTC;
     assert(location::receiveTimeReady());
+    assert(memberCount() == 1); // The already-received report is usable once trusted UTC returns.
+    resetChannels(privateFixture(90));
+    resetChannels(key);
 
     meshtastic_Position phone = meshtastic_Position_init_zero;
     phone.has_latitude_i = phone.has_longitude_i = true;
@@ -451,6 +456,23 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
         ++packet.id;
     };
 
+    phone.timestamp = UTC - 3601;
+    encodePhone();
+    location::receive(packet);
+    assert(memberCount() == 0 && location::receiveStatus() == location::ReceiveStatus::TimestampRejected);
+    phone.has_latitude_i = false;
+    encodePhone();
+    location::receive(packet);
+    assert(memberCount() == 0 && location::receiveStatus() == location::ReceiveStatus::MissingFix);
+    phone.has_latitude_i = true;
+
+    phone.timestamp = 0;
+    packet.to = 43;
+    encodePhone();
+    location::receive(packet);
+    assert(memberCount() == 0); // Another recipient's directed position remains invisible.
+
+    packet.to = LOCAL_NODE;
     encodePhone();
     location::receive(packet);
     std::array<location::FamilyMember, data::MAX_LOCATIONS> members{};
@@ -474,6 +496,7 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     resetChannels(privateFixture(90));
     resetChannels(key);
     assert(memberCount() == 0);
+    assert(location::receiveStatus() == location::ReceiveStatus::Waiting);
 }
 
 void checkUnsafeChannels(const meshtastic_MeshPacket &peer, const CryptoKey &key)
@@ -521,6 +544,7 @@ void checkUnsafeChannels(const meshtastic_MeshPacket &peer, const CryptoKey &key
     resetChannels(key);
     channels.slots[FAMILY].settings.uplink_enabled = true;
     blocked();
+    assert(location::receiveStatus() == location::ReceiveStatus::Blocked);
     channels.slots[FAMILY].settings.uplink_enabled = false;
     channels.slots[FAMILY].settings.downlink_enabled = true;
     blocked();
