@@ -29,7 +29,6 @@ os.environ["GH_PROMPT_DISABLED"] = "1"
 BUILD_WORKFLOW = ".github/workflows/build.yml"
 TAG_PATTERN = r"v[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9][A-Za-z0-9._-]*)?"
 COMMIT_PATTERN = r"[0-9a-f]{40}"
-DIGEST_PATTERN = r"[0-9a-f]{64}"
 
 
 def require(condition, message):
@@ -62,7 +61,7 @@ def source_run():
     require(
         run["id"] == int(RUN_ID)
         and run["name"] == "Build Family Pager"
-        and run["path"] == BUILD_WORKFLOW
+        and run["path"] in {BUILD_WORKFLOW, f"{BUILD_WORKFLOW}@main", f"{BUILD_WORKFLOW}@refs/heads/main"}
         and run["status"] == "completed"
         and run["conclusion"] == "success"
         and run["head_branch"] == "main"
@@ -71,6 +70,7 @@ def source_run():
         and run["event"] in {"push", "schedule", "workflow_dispatch"},
         f"Run {RUN_ID} is not a trusted, successful main-branch Build Family Pager run",
     )
+    require(CALLER_EVENT != "workflow_run" or run["event"] == "schedule", "Automatic publishing requires a scheduled build")
     require(re.fullmatch(COMMIT_PATTERN, run["head_sha"]), "Build run returned an invalid commit")
     require(type(run["run_attempt"]) is int and run["run_attempt"] >= 1, "Build run returned an invalid attempt")
     return run
@@ -127,20 +127,23 @@ def release_marker(provenance, build_commit):
     )
 
 
-def already_published(release_tag, provenance, asset_names):
+def release_state(release_tag, provenance, asset_names, source_commit):
     # The list endpoint includes drafts with the publishing token. The by-tag release endpoint only returns published releases.
     pages = api("releases?per_page=100", paginate=True)
     matches = [release for page in pages for release in page if release["tag_name"] == release_tag]
     require(len(matches) <= 1, f"Multiple releases claim {release_tag}")
     tag = api(f"git/ref/tags/{release_tag}", missing_ok=True)
+    if tag is not None:
+        require(tag["ref"] == f"refs/tags/{release_tag}" and tag["object"]["type"] == "commit",
+                f"Release tag {release_tag} is not a lightweight commit tag")
     if not matches:
-        require(tag is None, f"Tag {release_tag} already exists without a release")
-        return False
+        # An older build commit can be pre-tagged when the workflow token cannot create its tag.
+        require(tag is None or tag["object"]["sha"] == source_commit, f"Tag {release_tag} points to a different commit")
+        return False, tag is not None
 
     release = matches[0]
     require(release["draft"] is False, f"Draft release {release_tag} requires manual review")
-    require(tag and tag["ref"] == f"refs/tags/{release_tag}" and tag["object"]["type"] == "commit",
-            f"Published release {release_tag} has no matching commit tag")
+    require(tag is not None, f"Published release {release_tag} has no matching commit tag")
     build_commit = tag["object"]["sha"]
     require(re.fullmatch(COMMIT_PATTERN, build_commit) and release_marker(provenance, build_commit) in (release.get("body") or ""),
             f"Published release {release_tag} has conflicting build provenance")
@@ -152,7 +155,7 @@ def already_published(release_tag, provenance, asset_names):
         f"Published release {release_tag} is missing complete release assets",
     )
     print(f"Release {release_tag} is already published and complete. Skipping publication.")
-    return True
+    return True, True
 
 
 def assemble_assets(bundle, directory, release_tag, provenance):
@@ -171,7 +174,8 @@ def publish(bundle, directory, run, provenance):
     release_tag = f"family-pager-{upstream_tag}-{provenance['patch_sha256'][:12]}"
     app = f"firmware-tlora-pager-family-{provenance['firmware_version']}.bin"
     asset_names = (f"{release_tag}.zip", app, "SHA256SUMS")
-    if already_published(release_tag, provenance, asset_names):
+    published, tag_exists = release_state(release_tag, provenance, asset_names, run["head_sha"])
+    if published:
         return
 
     archive, app_file, sums = assemble_assets(bundle, directory, release_tag, provenance)
@@ -186,10 +190,11 @@ def publish(bundle, directory, run, provenance):
         f"- [Upstream Meshtastic release](https://github.com/meshtastic/firmware/releases/tag/{upstream_tag})\n\n"
         + release_marker(provenance, run["head_sha"]) + "\n"
     )
+    tag_options = ("--verify-tag",) if tag_exists else ("--target", run["head_sha"])
     subprocess.run(
         [
             "gh", "release", "create", release_tag, "--repo", GITHUB_REPO,
-            "--target", run["head_sha"], "--title", f"Family Pager {upstream_tag}", "--notes-file", str(notes),
+            *tag_options, "--title", f"Family Pager {upstream_tag}", "--notes-file", str(notes),
             f"{archive}#Full firmware and source bundle", f"{app_file}#App update for an existing Pager", str(sums),
         ],
         check=True,
