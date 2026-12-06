@@ -36,10 +36,13 @@ chat_flags=(-DHAS_SCREEN=1 -DST7796_CS=0 -DPROGMEM= -include cstdint -I "$tests/
 "$cxx" "${flags[@]}" "${chat_flags[@]}" -DdrawFrame=drawFirmwarePixels \
     -c "$source/graphics/PagerFamilyChatView.cpp" -o renderer.o
 "$cxx" "${flags[@]}" "${chat_flags[@]}" renderer.o \
-    "$source/graphics/PagerFamilyUI.cpp" "$source/graphics/PagerFamilyChannel.cpp" \
+    "$source/graphics/PagerFamilyUI.cpp" "$source/graphics/PagerFamilyChannel.cpp" "$source/graphics/PagerFamilyEmoji.cpp" \
     "$source/graphics/EmoteRenderer.cpp" "$source/graphics/emotes.cpp" \
     "$fonts/OLEDDisplayFonts.cpp" "$tests/chat/check.cpp" -o chat
 ./chat
+
+bash "$tests/emoji-catalog/run.sh" "$firmware"
+bash "$tests/emoji-keyboard/run.sh" "$firmware"
 
 proto_flags=(-I "$source" -I "$source/mesh/generated" -I "$dependencies/Nanopb")
 "$cxx" "${flags[@]}" -I "$tests/channel/include" "${proto_flags[@]}" \

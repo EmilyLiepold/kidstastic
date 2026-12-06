@@ -8,6 +8,10 @@ The only exposed configuration on the device is the notification style (off, vib
 
 Use a stock Meshtastic app to configure the radios and share a `Family` channel with a randomly generated 16- or 32-byte key. Use matching LoRa settings and the same channel key on both radios. Configure quick replies in the app’s Canned Message module. See the [Meshtastic channel guide](https://meshtastic.org/docs/software/android/user/messages-and-channels/).
 
+## Emoji in Family messages
+
+While writing a message, tap Space to type a space or hold it for about 600 ms and release to open the emoji picker. Turn the wheel to browse favorites and the rest of the catalog. Press the wheel or Enter to add the highlighted emoji to the draft, or press Backspace to return to the draft. Review the message before sending. Emoji count toward the 200-byte limit, and Backspace in the draft removes the whole emoji.
+
 ## Find Family and share a fix
 
 Enable the onboard GPS through the Meshtastic app. On each Pager that should share, open **Reply → Share location on send** and turn it on. Sharing starts off and the preference is saved on that Pager. While you prepare a reply, the Pager keeps the receiver awake and shows the age of a usable fix or that it is looking for one. If a typed message or quick reply enters the radio queue and the Pager has an onboard fix from the last 30 seconds, it can queue a separate, full-precision Meshtastic position on Family. The map connected to a stock Family radio can display it. Text can still queue when location is off or unavailable. The location status tracks the radio separately from the text and reports local transmission only after the radio confirms it. Reception by another radio remains unconfirmed.
@@ -69,7 +73,7 @@ Successful scheduled builds from `main` are eligible for automatic release. **Pu
 
 To publish an existing verified build, open **Actions → Publish Family Pager Release → Run workflow** and enter the numeric run ID from the build’s URL. The source run must be a successful **Build Family Pager** run on this repository’s `main` branch with an unexpired artifact. Pull request builds are excluded.
 
-The host harness exercises the chat controller and RGB565 renderer with fake hardware. It covers channel changes, scrolling and long messages, emoji, send confirmation and router acknowledgments, and notification settings and tone generation. With Clang installed, prefix the build command with `VALIDATE_HOST=1` to run the sanitizer-backed checks during a local build. For a checkout you have already patched and built, run the harness directly.
+The host harness exercises the chat controller, RGB565 renderer, and raw Pager keyboard events with fake hardware. It covers channel changes, scrolling and long messages, the emoji picker and UTF-8 editing, send confirmation and router acknowledgments, and notification settings and tone generation. With Clang installed, prefix the build command with `VALIDATE_HOST=1` to run the sanitizer-backed checks during a local build. For a checkout you have already patched and built, run the harness directly.
 
 ```sh
 SANITIZE=1 bash tests/run.sh /path/to/patched/firmware

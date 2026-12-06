@@ -8,6 +8,7 @@
 #include <vector>
 
 constexpr uint32_t NODENUM_BROADCAST = 0xffffffff;
+constexpr unsigned char INPUT_BROKER_MSG_EMOTE_LIST = 0x8f;
 using ChannelIndex = uint8_t;
 enum input_broker_event {
     INPUT_BROKER_NONE = 0,

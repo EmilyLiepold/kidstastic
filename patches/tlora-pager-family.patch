@@ -1195,16 +1195,17 @@ index 0000000000000000000000000000000000000000..c4efa3fc932dcbb237e7e83028d88872
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..9b8dee28bc89287fbfd83faadbb4901460a5fe22
+index 0000000000000000000000000000000000000000..42c88ee5fdb63698c569afe2ee6ddee411f6b31c
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.cpp
-@@ -0,0 +1,891 @@
+@@ -0,0 +1,955 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
 +
 +#include "graphics/EmoteRenderer.h"
 +#include "graphics/PagerFamilyChatView.h"
++#include "graphics/PagerFamilyEmoji.h"
 +#include "graphics/ScreenFonts.h"
 +#include "graphics/TFTDisplay.h"
 +#include <algorithm>
@@ -1370,6 +1371,16 @@ index 0000000000000000000000000000000000000000..9b8dee28bc89287fbfd83faadbb49014
 +            }
 +            left += glyph[3];
 +        }
++    }
++
++    void centeredEmote(int centerX, int top, int size, const Emote &emote, Ink ink)
++    {
++        if (!pixels)
++            display->setColor(ink.mono ? WHITE : BLACK);
++        const int extent = std::max(emote.width, emote.height);
++        const int width = size * emote.width / extent;
++        const int height = size * emote.height / extent;
++        drawEmote(centerX - width / 2, top + (size - height) / 2, width, height, emote, ink);
 +    }
 +
 +  private:
@@ -1908,8 +1919,58 @@ index 0000000000000000000000000000000000000000..9b8dee28bc89287fbfd83faadbb49014
 +    canvas.text(screenWidth - 29 - textWidth(small, countText), 150, countText, small, secondary);
 +    footer(canvas);
 +    footerControls(canvas, false, frame.draft.empty() ? Backspace::Return : Backspace::Delete);
++    canvas.text(76, footerTop + 16, u"Hold Space: emoji", small, secondary);
 +    if (frame.draft.find_first_not_of(" \t\n\r") != std::string::npos)
 +        button(canvas, 347, footerTop + 7, 117, 33, u"Review", true);
++}
++
++void paintEmoji(Canvas &canvas, const Frame &frame)
++{
++    titleBar(canvas, u"Emoji");
++    const size_t pages = PagerFamilyEmoji::pageCount();
++    if (!pages) {
++        footer(canvas);
++        footerControls(canvas, false, Backspace::Return);
++        return;
++    }
++    const size_t index = std::min(frame.emojiPage, pages - 1);
++    const auto &page = PagerFamilyEmoji::pageAt(index);
++    auto heading = displayText(page.category);
++    char counter[32];
++    std::snprintf(counter, sizeof(counter), "  %u / %u", static_cast<unsigned>(index + 1), static_cast<unsigned>(pages));
++    heading += displayText(counter);
++    canvas.text(screenWidth - margin - textWidth(small, heading), 7, heading, small, secondary);
++
++    constexpr int columns = 4;
++    constexpr int gap = 6;
++    constexpr int width = (screenWidth - 2 * margin - (columns - 1) * gap) / columns;
++    constexpr int height = 63;
++    constexpr int iconSize = 32;
++    const int count = std::min(static_cast<int>(page.count), 2 * columns);
++    for (int i = 0; i < count; ++i) {
++        const auto &entry = page.entries[i];
++        const int left = margin + (i % columns) * (width + gap);
++        const int top = bodyTop + (i / columns) * (height + gap);
++        const bool selected = i == frame.selected;
++        const auto ink = selected ? primaryEdge : foreground;
++        canvas.rounded(left, top, width, height, 6, selected ? primary : line);
++        canvas.rounded(left + 1, top + 1, width - 2, height - 2, 5, selected ? focusedSurface : surface);
++        if (selected)
++            pressArrow(canvas, left + width - controlSize - 3, top + 4, primaryEdge);
++        const std::string_view utf8 = entry.utf8;
++        size_t consumed = 0;
++        const auto *emote = EmoteRenderer::findEmoteAt(utf8.data(), utf8.size(), 0, consumed);
++        if (emote && consumed == utf8.size())
++            canvas.centeredEmote(left + width / 2, top + 6, iconSize, *emote, ink);
++        else
++            center(canvas, left, top + 10, width, u"?", medium, ink);
++        center(canvas, left, top + 44, width, fit(displayText(entry.label), small, width - 12), small, ink);
++    }
++
++    footer(canvas);
++    const int noticeLeft = footerControls(canvas, pages > 1 || count > 1, Backspace::Return);
++    if (frame.emojiFull)
++        canvas.text(noticeLeft + 7, footerTop + 16, u"No room for this emoji", small, caution);
 +}
 +
 +void paintConfirm(Canvas &canvas, const Frame &frame)
@@ -2079,6 +2140,9 @@ index 0000000000000000000000000000000000000000..9b8dee28bc89287fbfd83faadbb49014
 +    case Page::ShareLocation:
 +        paintShareLocation(canvas, frame);
 +        break;
++    case Page::Emoji:
++        paintEmoji(canvas, frame);
++        break;
 +    }
 +    if (pixels)
 +        static_cast<TFTDisplay *>(display)->setFamilyFrame(pixels);
@@ -2092,10 +2156,10 @@ index 0000000000000000000000000000000000000000..9b8dee28bc89287fbfd83faadbb49014
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.h b/src/graphics/PagerFamilyChatView.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..b0193c8cc329312120c2b59d268cf35d279ad664
+index 0000000000000000000000000000000000000000..5ae58dd7fc9ee35bb3ecf9736c82c12e4dee0081
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2114,7 +2178,7 @@ index 0000000000000000000000000000000000000000..b0193c8cc329312120c2b59d268cf35d
 +constexpr size_t MAX_TEXT_LENGTH = 200;
 +constexpr int FIND_VISIBLE_ROWS = 3;
 +
-+enum class Page { Setup, Chat, Reply, Quick, Compose, Confirm, Notifications, FindFamily, ShareLocation };
++enum class Page { Setup, Chat, Reply, Quick, Compose, Confirm, Notifications, FindFamily, ShareLocation, Emoji };
 +enum class Delivery { None, Pending, Relayed, Unconfirmed };
 +enum class LocationStatus { Off, Ready, Queued, NoFix, Stale, Blocked, QueueFailed, GpsDisabled, Transmitted, TxFailed, TxUnconfirmed };
 +enum class ReplyOption { Quick, Compose, Notifications, FindFamily, ShareLocation, Count };
@@ -2158,6 +2222,8 @@ index 0000000000000000000000000000000000000000..b0193c8cc329312120c2b59d268cf35d
 +    uint32_t gpsFixAgeMs = UINT32_MAX;
 +    bool locationTimeReady = true;
 +    PagerFamilyLocation::ReceiveStatus receiveStatus = PagerFamilyLocation::ReceiveStatus::Waiting;
++    size_t emojiPage = 0;
++    bool emojiFull = false;
 +};
 +
 +// Chat layout records each measured bubble's height including its gap and returns the maximum scroll offset.
@@ -2168,10 +2234,10 @@ index 0000000000000000000000000000000000000000..b0193c8cc329312120c2b59d268cf35d
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea53990945134
+index 0000000000000000000000000000000000000000..7681d97e75ab133f154634187598575fcfe80890
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,714 @@
+@@ -0,0 +1,791 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2183,6 +2249,7 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +#include "graphics/PagerFamilyAlerts.h"
 +#include "graphics/PagerFamilyChannel.h"
 +#include "graphics/PagerFamilyChatView.h"
++#include "graphics/PagerFamilyEmoji.h"
 +#include "graphics/PagerFamilyLocation.h"
 +#include "graphics/Screen.h"
 +#include "main.h"
@@ -2213,7 +2280,7 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +constexpr int SCROLL_STEP_PX = 26;
 +constexpr uint32_t RELAY_TIMEOUT_MS = 60000;
 +
-+enum class Action { Other, Previous, Next, Select, Back, Cancel, Character };
++enum class Action { Other, Previous, Next, Select, Back, Cancel, Character, EmojiPrompt };
 +
 +struct View {
 +    Page page = Page::Chat;
@@ -2222,6 +2289,10 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +    int replyIndex = 0;
 +    int presetIndex = 0;
 +    int alertIndex = 0;
++    size_t emojiPage = 0;
++    size_t emojiIndex = 0;
++    bool emojiShown = false;
++    bool emojiFull = false;
 +    int locationOffset = 0;
 +    int maximumLocationOffset = 0;
 +    bool shareSelected = false;
@@ -2250,15 +2321,21 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +uint32_t familyFingerprint = 0;
 +bool screenAwake = true;
 +bool samplingGps = false;
++uint32_t composeGeneration = 0;
++uint32_t activeComposeGeneration = 0;
 +
 +bool isLocationPreparation(Page page)
 +{
-+    return page == Page::Reply || page == Page::Quick || page == Page::Compose || page == Page::Confirm ||
++    return page == Page::Reply || page == Page::Quick || page == Page::Compose || page == Page::Emoji || page == Page::Confirm ||
 +           page == Page::ShareLocation;
 +}
 +
-+void updateGpsSampling()
++void updatePageActivity()
 +{
++    if (!screenAwake || view.page != Page::Compose)
++        activeComposeGeneration = 0;
++    if (!screenAwake || view.page != Page::Emoji)
++        view.emojiShown = false;
 +    const bool requested =
 +        screenAwake && (view.page == Page::FindFamily || (isLocationPreparation(view.page) && PagerFamilyLocation::shareEnabled()));
 +    if (requested != samplingGps) {
@@ -2279,7 +2356,7 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +    messages.clear();
 +    pendingSends.clear();
 +    view = {};
-+    updateGpsSampling();
++    updatePageActivity();
 +    return true;
 +}
 +
@@ -2502,6 +2579,8 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +    case INPUT_BROKER_CANCEL:
 +        return Action::Cancel;
 +    case INPUT_BROKER_ANYKEY:
++        if (event.kbchar == INPUT_BROKER_MSG_EMOTE_LIST)
++            return Action::EmojiPrompt;
 +        if (event.kbchar >= ' ' && event.kbchar <= '~')
 +            return Action::Character;
 +        break;
@@ -2687,7 +2766,7 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +        if (view.draft.empty())
 +            view.page = view.composeBack;
 +        else
-+            view.draft.pop_back();
++            PagerFamilyEmoji::eraseLast(view.draft);
 +        break;
 +    case Action::Cancel:
 +        view.draft.clear();
@@ -2696,8 +2775,49 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +    case Action::Select:
 +        reviewDraft();
 +        break;
++    case Action::EmojiPrompt:
++        if (emojiComposeScope()) {
++            view.emojiPage = 0;
++            view.emojiIndex = 0;
++            view.emojiFull = false;
++            view.page = Page::Emoji;
++        }
++        break;
 +    default:
 +        break;
++    }
++}
++
++void handleEmoji(Action action)
++{
++    if (action == Action::Back || action == Action::Cancel) {
++        view.page = Page::Compose;
++        return;
++    }
++    if (!view.emojiShown)
++        return;
++
++    const auto &page = PagerFamilyEmoji::pageAt(view.emojiPage);
++    if (action == Action::Next) {
++        view.emojiFull = false;
++        if (view.emojiIndex + 1 < page.count) {
++            ++view.emojiIndex;
++        } else if (view.emojiPage + 1 < PagerFamilyEmoji::pageCount()) {
++            ++view.emojiPage;
++            view.emojiIndex = 0;
++        }
++    } else if (action == Action::Previous) {
++        view.emojiFull = false;
++        if (view.emojiIndex > 0) {
++            --view.emojiIndex;
++        } else if (view.emojiPage > 0) {
++            --view.emojiPage;
++            view.emojiIndex = PagerFamilyEmoji::pageAt(view.emojiPage).count - 1;
++        }
++    } else if (action == Action::Select) {
++        view.emojiFull = !PagerFamilyEmoji::append(view.draft, page.entries[view.emojiIndex], MAX_TEXT_LENGTH);
++        if (!view.emojiFull)
++            view.page = Page::Compose;
 +    }
 +}
 +
@@ -2723,6 +2843,8 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +        return view.replyIndex;
 +    case Page::Quick:
 +        return view.presetIndex;
++    case Page::Emoji:
++        return static_cast<int>(view.emojiIndex);
 +    case Page::Confirm:
 +        return view.sendSelected ? 1 : 0;
 +    case Page::Notifications:
@@ -2770,13 +2892,20 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +    view.scrollY = maxScrollY;
 +    view.maxScrollY = maxScrollY;
 +    view.layoutPending = layoutPending;
-+    updateGpsSampling();
++    updatePageActivity();
 +}
 +
 +void setScreenAwake(bool awake)
 +{
 +    screenAwake = awake;
-+    updateGpsSampling();
++    updatePageActivity();
++}
++
++uint32_t emojiComposeScope()
++{
++    if (screen && screen->isOverlayBannerShowing())
++        activeComposeGeneration = 0;
++    return activeComposeGeneration;
 +}
 +
 +bool handleInputEvent(const InputEvent &event)
@@ -2800,6 +2929,9 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +    case Page::Compose:
 +        handleCompose(action, event.kbchar);
 +        break;
++    case Page::Emoji:
++        handleEmoji(action);
++        break;
 +    case Page::Confirm:
 +        handleConfirm(action);
 +        break;
@@ -2815,7 +2947,7 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +    case Page::Setup:
 +        break;
 +    }
-+    updateGpsSampling();
++    updatePageActivity();
 +    return true;
 +}
 +
@@ -2861,8 +2993,19 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +                                         ownFresh,
 +                                         gpsFixAgeMs,
 +                                         page != Page::FindFamily || PagerFamilyLocation::receiveTimeReady(),
-+                                         receiveStatus};
++                                         receiveStatus,
++                                         view.emojiPage,
++                                         view.emojiFull};
 +    const int maxScrollY = PagerFamilyChatView::drawFrame(display, x, y, frame);
++    if (page != Page::Compose || !screenAwake || frame.showStockOverlay) {
++        activeComposeGeneration = 0;
++    } else if (!activeComposeGeneration) {
++        if (++composeGeneration == 0)
++            ++composeGeneration;
++        activeComposeGeneration = composeGeneration;
++    }
++    if (page == Page::Emoji)
++        view.emojiShown = screenAwake && !frame.showStockOverlay;
 +    if (page == Page::Confirm && !frame.showStockOverlay)
 +        view.confirmShown = true;
 +    if (page == Page::Chat && !frame.showStockOverlay) {
@@ -2888,10 +3031,10 @@ index 0000000000000000000000000000000000000000..24cabd402cf2497b11fff470b85ea539
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.h b/src/graphics/PagerFamilyUI.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..60a7c5fbaa7e04900c9473b1fedae7b3813ac73f
+index 0000000000000000000000000000000000000000..c15c0fb55f3ff93f8716d6a409e04fbee2e02d90
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.h
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,26 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2910,6 +3053,7 @@ index 0000000000000000000000000000000000000000..60a7c5fbaa7e04900c9473b1fedae7b3
 +
 +void resetToHome();
 +void setScreenAwake(bool awake);
++uint32_t emojiComposeScope();
 +bool handleInputEvent(const InputEvent &event);
 +void drawFrame(OLEDDisplay *display, OLEDDisplayUiState *state, int16_t x, int16_t y);
 +
@@ -5324,3 +5468,379 @@ index 0000000000000000000000000000000000000000..cfcb980bd10812cd263b3c6c1d6777e2
 +DecodeResult decode(const meshtastic_MeshPacket &packet, PagerFamilyLocationData::Position &position);
 +
 +} // namespace graphics::PagerFamilyStockPosition
+diff --git a/src/graphics/PagerFamilyEmoji.cpp b/src/graphics/PagerFamilyEmoji.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..d71dd7c0c429d9d24f6fa158a61a39405c83dc37
+--- /dev/null
++++ b/src/graphics/PagerFamilyEmoji.cpp
+@@ -0,0 +1,154 @@
++#ifdef PAGER_FAMILY_UI
++
++#include "graphics/PagerFamilyEmoji.h"
++#include "graphics/EmoteRenderer.h"
++#include <iterator>
++#include <string_view>
++
++namespace graphics::PagerFamilyEmoji
++{
++namespace
++{
++
++constexpr Emoji favorites[] = {
++    {u8"👍", "Thumbs up"},   {u8"❤️", "Red heart"}, {u8"😊", "Smiling eyes"}, {u8"😂", "Tears of joy"},
++    {u8"👋", "Wave"},        {u8"🙏", "Folded hands"}, {u8"✅", "Check button"}, {u8"🏠", "House"},
++};
++
++constexpr Emoji smilingFaces[] = {
++    {u8"😀", "Grin"},       {u8"🙂", "Slight smile"},       {u8"😉", "Wink"},       {u8"😁", "Beaming smile"},
++    {u8"😍", "Heart eyes"}, {u8"🥰", "Smile with hearts"}, {u8"🤣", "Rolling laugh"}, {u8"😆", "Squinting smile"},
++};
++
++constexpr Emoji otherFaces[] = {
++    {u8"😅", "Smile with sweat"}, {u8"😄", "Happy grin"}, {u8"😭", "Crying"}, {u8"🤮", "Vomiting"},
++    {u8"😎", "Sunglasses"},       {u8"🤠", "Cowboy"},     {u8"😈", "Smiling devil"}, {u8"🤡", "Clown"},
++};
++
++constexpr Emoji gestures[] = {
++    {u8"👎", "Thumbs down"}, {u8"✌️", "Victory hand"}, {u8"🖖", "Vulcan salute"}, {u8"💪", "Flexed arm"},
++    {u8"🤷", "Shrug"},       {u8"👀", "Eyes"},         {u8"👁️", "Eye"},
++};
++
++constexpr Emoji symbols[] = {
++    {u8"❓", "Question mark"}, {u8"‼️", "Double exclamation"}, {u8"⚠️", "Warning"}, {u8"✔️", "Check mark"},
++    {u8"☑️", "Checked box"},    {u8"✨", "Sparkles"},           {u8"🔥", "Fire"},   {u8"🔔", "Bell"},
++};
++
++constexpr Emoji hearts[] = {
++    {u8"♥️", "Heart suit"},    {u8"🧡", "Orange heart"}, {u8"❣", "Heart exclamation"}, {u8"💕", "Two hearts"},
++    {u8"💖", "Sparkling heart"}, {u8"💗", "Growing heart"}, {u8"💘", "Heart with arrow"},
++};
++
++constexpr Emoji directions[] = {
++    {u8"↑", "Up"},   {u8"↗️", "Up right"},   {u8"→", "Right"}, {u8"↘️", "Down right"},
++    {u8"↓", "Down"}, {u8"↙️", "Down left"}, {u8"←", "Left"},   {u8"↖️", "Up left"},
++};
++
++constexpr Emoji weather[] = {
++    {u8"☀️", "Sun"},          {u8"⛅", "Partly cloudy"}, {u8"☁️", "Cloud"},     {u8"🌧️", "Rain"},
++    {u8"🌦️", "Sun and rain"}, {u8"🌫️", "Fog"},          {u8"❄️", "Snowflake"}, {u8"💧", "Water drop"},
++};
++
++constexpr Emoji moreWeather[] = {
++    {u8"🌡️", "Thermometer"}, {u8"🌨️", "Snow"}, {u8"🌩️", "Lightning"}, {u8"⛈️", "Thunderstorm"}, {u8"🌬️", "Wind"},
++};
++
++constexpr Emoji moons[] = {
++    {u8"🌑", "New moon"},  {u8"🌒", "Waxing crescent"}, {u8"🌓", "First quarter"}, {u8"🌔", "Waxing gibbous"},
++    {u8"🌕", "Full moon"}, {u8"🌖", "Waning gibbous"},  {u8"🌗", "Last quarter"},  {u8"🌘", "Waning crescent"},
++};
++
++constexpr Emoji food[] = {
++    {u8"🍪", "Cookie"}, {u8"🍰", "Cake"}, {u8"🍑", "Peach"}, {u8"🦃", "Turkey"}, {u8"🍗", "Poultry leg"},
++};
++
++constexpr Emoji objects[] = {
++    {u8"🎧", "Headphones"}, {u8"📋", "Clipboard"}, {u8"🕳️", "Hole"}, {u8"🎳", "Bowling"}, {u8"🤖", "Robot"},
++};
++
++constexpr Emoji extras[] = {
++    {u8"💩", "Pile of poo"}, {u8"🎃", "Jack-o'-lantern"}, {u8"👻", "Ghost"}, {u8"💀", "Skull"}, {u8"🌛", "Moon face"},
++};
++
++constexpr Page pages[] = {
++    {"Favorites", favorites, std::size(favorites)},
++    {"Smiles", smilingFaces, std::size(smilingFaces)},
++    {"More faces", otherFaces, std::size(otherFaces)},
++    {"Gestures", gestures, std::size(gestures)},
++    {"Symbols", symbols, std::size(symbols)},
++    {"Hearts", hearts, std::size(hearts)},
++    {"Directions", directions, std::size(directions)},
++    {"Weather", weather, std::size(weather)},
++    {"More weather", moreWeather, std::size(moreWeather)},
++    {"Moons", moons, std::size(moons)},
++    {"Food", food, std::size(food)},
++    {"Objects", objects, std::size(objects)},
++    {"Extras", extras, std::size(extras)},
++};
++
++constexpr Page emptyPage{"", nullptr, 0};
++
++std::string_view codepointAt(std::string_view text, std::size_t offset)
++{
++    const auto start = offset++;
++    while (offset < text.size() && (static_cast<unsigned char>(text[offset]) & 0xc0) == 0x80)
++        ++offset;
++    return text.substr(start, offset - start);
++}
++
++bool isEmojiModifier(std::string_view codepoint)
++{
++    return codepoint == u8"\uFE0E" || codepoint == u8"\uFE0F" ||
++           (codepoint.size() == 4 && codepoint >= u8"🏻" && codepoint <= u8"🏿");
++}
++
++} // namespace
++
++std::size_t pageCount()
++{
++    return std::size(pages);
++}
++
++const Page &pageAt(std::size_t index)
++{
++    return index < pageCount() ? pages[index] : emptyPage;
++}
++
++bool append(std::string &draft, const Emoji &emoji, std::size_t maxBytes)
++{
++    if (!emoji.utf8 || !*emoji.utf8 || draft.size() > maxBytes)
++        return false;
++    const std::string_view text(emoji.utf8);
++    if (text.size() > maxBytes - draft.size())
++        return false;
++    draft.append(text);
++    return true;
++}
++
++void eraseLast(std::string &draft)
++{
++    std::size_t lastStart = 0;
++    const std::string_view text(draft);
++    for (std::size_t pos = 0; pos < text.size();) {
++        lastStart = pos;
++        std::size_t matchLength = 0;
++        if (EmoteRenderer::findEmoteAt(draft, pos, matchLength)) {
++            pos += matchLength;
++            // An exact stock glyph match can stop before a selector or skin tone.
++            while (pos < text.size()) {
++                const auto modifier = codepointAt(text, pos);
++                if (!isEmojiModifier(modifier))
++                    break;
++                pos += modifier.size();
++            }
++        } else {
++            pos += codepointAt(text, pos).size();
++        }
++    }
++    draft.resize(lastStart);
++}
++
++} // namespace graphics::PagerFamilyEmoji
++
++#endif
+diff --git a/src/graphics/PagerFamilyEmoji.h b/src/graphics/PagerFamilyEmoji.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..17343e8dcab8b9904536d03fa76e0056fb84ef96
+--- /dev/null
++++ b/src/graphics/PagerFamilyEmoji.h
+@@ -0,0 +1,29 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++#include <cstddef>
++#include <string>
++
++namespace graphics::PagerFamilyEmoji
++{
++
++struct Emoji {
++    const char *utf8;
++    const char *label;
++};
++
++struct Page {
++    const char *category;
++    const Emoji *entries;
++    std::size_t count;
++};
++
++std::size_t pageCount();
++const Page &pageAt(std::size_t index);
++bool append(std::string &draft, const Emoji &emoji, std::size_t maxBytes);
++void eraseLast(std::string &draft);
++
++} // namespace graphics::PagerFamilyEmoji
++
++#endif
+diff --git a/src/input/TLoraPagerKeyboard.cpp b/src/input/TLoraPagerKeyboard.cpp
+index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..13faa6356f981035604635507f09f17d5e54420e 100644
+--- a/src/input/TLoraPagerKeyboard.cpp
++++ b/src/input/TLoraPagerKeyboard.cpp
+@@ -2,6 +2,10 @@
+ 
+ #include "TLoraPagerKeyboard.h"
+ #include "main.h"
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyUI.h"
++#include "input/InputBroker.h"
++#endif
+ 
+ #ifndef LEDC_BACKLIGHT_CHANNEL
+ #define LEDC_BACKLIGHT_CHANNEL 4
+@@ -27,6 +31,11 @@ constexpr uint8_t modifierRightShiftKey = 29 - 1; // keynum -1
+ constexpr uint8_t modifierRightShift = 0b0001;
+ constexpr uint8_t modifierSymKey = 21 - 1;
+ constexpr uint8_t modifierSym = 0b0010;
++#ifdef PAGER_FAMILY_UI
++constexpr uint8_t spaceKey = 31;
++constexpr uint32_t spaceHoldMs = 600;
++constexpr uint8_t keyboardFifoCapacity = 10;
++#endif
+ 
+ // Num chars per key, Modulus for rotating through characters
+ static uint8_t TLoraPagerTapMod[_TCA8418_NUM_KEYS] = {3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+@@ -79,6 +88,10 @@ TLoraPagerKeyboard::TLoraPagerKeyboard()
+ 
+ void TLoraPagerKeyboard::reset(void)
+ {
++#ifdef PAGER_FAMILY_UI
++    spaceHoldScope = 0;
++    spaceHoldReady = false;
++#endif
+     TCA8418KeyboardBase::reset();
+     pinMode(KB_BL_PIN, OUTPUT);
+     digitalWrite(KB_BL_PIN, LOW);
+@@ -88,15 +101,72 @@ void TLoraPagerKeyboard::reset(void)
+ // handle multi-key presses (shift and alt)
+ void TLoraPagerKeyboard::trigger()
+ {
+-    uint8_t count = keyCount();
+-    if (count == 0)
++    const uint8_t count = keyCount();
++    if (count == 0) {
++#ifdef PAGER_FAMILY_UI
++        // Sample a still-held key before release. FIFO events carry no timestamps.
++        if (spaceHoldScope && static_cast<uint32_t>(millis() - last_tap) >= spaceHoldMs)
++            spaceHoldReady = true;
++#endif
+         return;
++    }
++#ifdef PAGER_FAMILY_UI
++    const bool fifoMayHaveOverflowed = count >= keyboardFifoCapacity;
++    if (fifoMayHaveOverflowed && spaceHoldScope) {
++        spaceHoldScope = 0;
++        state = Idle;
++    }
++#endif
+     for (uint8_t i = 0; i < count; ++i) {
++#ifdef PAGER_FAMILY_UI
++        // Reading EVENT_A pops the oldest event and shifts the remaining FIFO.
++        const uint8_t k = readRegister(TCA8418_REG_KEY_EVENT_A);
++        if (!k) {
++            if (spaceHoldScope) {
++                spaceHoldScope = 0;
++                state = Idle;
++            }
++            break;
++        }
++#else
+         uint8_t k = readRegister(TCA8418_REG_KEY_EVENT_A + i);
++#endif
+         uint8_t key = k & 0x7F;
++#ifdef PAGER_FAMILY_UI
++        if (key == 0 || key > _TCA8418_NUM_KEYS)
++            continue;
++#endif
+         if (k & 0x80) {
++#ifdef PAGER_FAMILY_UI
++            if (spaceHoldScope && key == spaceKey)
++                continue;
++            spaceHoldScope = !fifoMayHaveOverflowed && key == spaceKey && state == Idle
++                                 ? graphics::PagerFamilyUI::emojiComposeScope()
++                                 : 0;
++            spaceHoldReady = false;
++#endif
+             pressed(key);
++#ifdef PAGER_FAMILY_UI
++            if (modifierFlag || state != Held)
++                spaceHoldScope = 0;
++#endif
+         } else {
++#ifdef PAGER_FAMILY_UI
++            if (spaceHoldScope) {
++                const bool sameCompose = spaceHoldScope == graphics::PagerFamilyUI::emojiComposeScope();
++                spaceHoldScope = 0;
++                if (key != spaceKey || !sameCompose) {
++                    state = Idle;
++                    continue;
++                }
++                if (spaceHoldReady) {
++                    last_tap = millis();
++                    queueEvent(static_cast<char>(INPUT_BROKER_MSG_EMOTE_LIST));
++                    state = Idle;
++                    continue;
++                }
++            }
++#endif
+             released();
+             state = Idle;
+         }
+@@ -228,4 +298,4 @@ bool TLoraPagerKeyboard::isModifierKey(uint8_t key)
+     return (key == modifierRightShiftKey || key == modifierSymKey);
+ }
+ 
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/src/input/TLoraPagerKeyboard.h b/src/input/TLoraPagerKeyboard.h
+index 06a4c7b63824570439d33f6b76166444ed4273b4..c48830248cec95d0f204457047a2edd20307bc7f 100644
+--- a/src/input/TLoraPagerKeyboard.h
++++ b/src/input/TLoraPagerKeyboard.h
+@@ -4,7 +4,7 @@ class TLoraPagerKeyboard : public TCA8418KeyboardBase
+ {
+   public:
+     TLoraPagerKeyboard();
+-    void reset(void);
++    void reset(void) override;
+     void trigger(void) override;
+     void setBacklight(bool on) override;
+     virtual ~TLoraPagerKeyboard() {}
+@@ -19,6 +19,10 @@ class TLoraPagerKeyboard : public TCA8418KeyboardBase
+     void toggleBacklight(bool off = false);
+ 
+   private:
++#ifdef PAGER_FAMILY_UI
++    uint32_t spaceHoldScope = 0;
++    bool spaceHoldReady = false;
++#endif
+     uint8_t modifierFlag;        // Flag to indicate if a modifier key is pressed
+     uint32_t last_modifier_time; // Timestamp of the last modifier key press
+     uint8_t last_key;
+diff --git a/src/input/kbI2cBase.cpp b/src/input/kbI2cBase.cpp
+index 510fb1e31df1672af8768113d58f0365e8772445..b4e461105ae809f627ad3756987658d1b6099d8e 100644
+--- a/src/input/kbI2cBase.cpp
++++ b/src/input/kbI2cBase.cpp
+@@ -7,6 +7,9 @@
+ #include "TDeckProKeyboard.h"
+ #elif defined(T_LORA_PAGER)
+ #include "TLoraPagerKeyboard.h"
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyUI.h"
++#endif
+ #elif defined(M5STACK_CARDPUTER_ADV)
+ #include "CardputerKeyboard.h"
+ #elif defined(HACKADAY_COMMUNICATOR)
+@@ -325,6 +328,11 @@ int32_t KbI2cBase::runOnce()
+                 e.inputEvent = INPUT_BROKER_ANYKEY;
+                 e.kbchar = INPUT_BROKER_MSG_TAB;
+                 break;
++#if defined(T_LORA_PAGER) && defined(PAGER_FAMILY_UI)
++            case static_cast<char>(INPUT_BROKER_MSG_EMOTE_LIST):
++                e.kbchar = INPUT_BROKER_MSG_EMOTE_LIST;
++                break;
++#endif
+             case TCA8418KeyboardBase::FUNCTION_F1:
+                 e.inputEvent = INPUT_BROKER_FN_F1;
+                 e.kbchar = 0x00;
+@@ -545,6 +553,10 @@ int32_t KbI2cBase::runOnce()
+     default:
+         LOG_WARN("Unknown kb_model 0x%02x", kb_model);
+     }
++#if defined(T_LORA_PAGER) && defined(PAGER_FAMILY_UI)
++    if (kb_model == 0x84 && graphics::PagerFamilyUI::emojiComposeScope())
++        return 30;
++#endif
+     return 300;
+ }
+ 

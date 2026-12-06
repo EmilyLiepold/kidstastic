@@ -1,6 +1,7 @@
 #include "configuration.h"
 #include "graphics/PagerFamilyAlerts.h"
 #include "graphics/PagerFamilyChatView.h"
+#include "graphics/PagerFamilyEmoji.h"
 #include "graphics/PagerFamilyLocation.h"
 #include "graphics/PagerFamilyUI.h"
 #include "graphics/TFTDisplay.h"
@@ -21,6 +22,7 @@
 using namespace graphics::PagerFamilyChatView;
 namespace ui = graphics::PagerFamilyUI;
 namespace alerts = graphics::PagerFamilyAlerts;
+namespace emoji = graphics::PagerFamilyEmoji;
 namespace location = graphics::PagerFamilyLocation;
 
 NodeDB db;
@@ -142,6 +144,8 @@ struct FrameSnapshot {
     uint32_t gpsFixAgeMs = UINT32_MAX;
     bool locationTimeReady = true;
     location::ReceiveStatus receiveStatus = location::ReceiveStatus::Waiting;
+    size_t emojiPage = 0;
+    bool emojiFull = false;
 } snapshot;
 
 namespace graphics::PagerFamilyChatView
@@ -171,7 +175,7 @@ int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
                 frame.scrollY, maxScroll, frame.followLatest, frame.unread, frame.sendFailed,
                 frame.alertMode, frame.settingsFailed, frame.batteryPercent, frame.charging, frame.shareLocation, frame.location,
                 frame.locations ? *frame.locations : std::vector<LocationRow>{}, frame.ownLocationFresh, frame.gpsFixAgeMs,
-                frame.locationTimeReady, frame.receiveStatus};
+                frame.locationTimeReady, frame.receiveStatus, frame.emojiPage, frame.emojiFull};
     return maxScroll;
 }
 }
@@ -327,14 +331,21 @@ void assertFooterHasNoInstructions()
         assert(!textPosition(text, FONT_SMALL_LOCAL));
 }
 
-std::optional<Position> emotePosition(const graphics::Emote &emote)
+std::optional<Position> emotePosition(const graphics::Emote &emote, int size = 0)
 {
     std::vector<Position> ink;
     const int stride = (emote.width + 7) / 8;
-    for (int y = 0; y < emote.height; ++y)
-        for (int x = 0; x < emote.width; ++x)
-            if (emote.bitmap[y * stride + x / 8] & (1U << (x % 8)))
+    const int extent = std::max(emote.width, emote.height);
+    const int width = size ? size * emote.width / extent : emote.width;
+    const int height = size ? size * emote.height / extent : emote.height;
+    for (int y = 0; y < height; ++y) {
+        const int sourceY = y * emote.height / height;
+        for (int x = 0; x < width; ++x) {
+            const int sourceX = x * emote.width / width;
+            if (emote.bitmap[sourceY * stride + sourceX / 8] & (1U << (sourceX % 8)))
                 ink.push_back({x, y});
+        }
+    }
     return shapePosition(std::move(ink));
 }
 
@@ -707,6 +718,7 @@ void checkControlCues()
     assert(snapshot.presets.size() == 1);
 #ifndef CONTROLLER_ONLY
     const auto backOnly = footerPixels(16, 230);
+    const auto backOnlyControls = footerPixels(16, 65);
     assert(backOnly != menu && backOnly != empty);
     assert(pixelAt(16, 199) == COLOR565(198, 190, 165));
     assert(pixelAt(43, 201) == COLOR565(198, 190, 165));
@@ -720,7 +732,8 @@ void checkControlCues()
     draw(Page::Compose);
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
-    assert(footerPixels(16, 230) == backOnly);
+    assert(footerPixels(16, 65) == backOnlyControls);
+    assert(textPosition("Hold Space: emoji", FONT_SMALL_LOCAL));
     const auto disabledReview = footerPixels(350, 465);
     assert(!textPosition("Review", FONT_MEDIUM_LOCAL));
 #endif
@@ -732,7 +745,7 @@ void checkControlCues()
     draw(Page::Compose);
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
-    assert(footerPixels(16, 230) != backOnly);
+    assert(footerPixels(16, 65) != backOnlyControls);
     assert(pixelAt(16, 199) == COLOR565(198, 190, 165));
     assert(pixelAt(43, 201) == COLOR565(33, 34, 30));
     assert(footerPixels(350, 465) != disabledReview);
@@ -1036,6 +1049,12 @@ void checkLocationControls()
     type("Waiting by the gate");
     draw(Page::Compose);
     assert((findingChanges == std::vector<bool>{true, false, true}));
+    input(INPUT_BROKER_ANYKEY, INPUT_BROKER_MSG_EMOTE_LIST);
+    draw(Page::Emoji);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Compose);
+    assert(snapshot.draft == "Waiting by the gate" && snapshot.location == LocationStatus::Ready);
+    assert((findingChanges == std::vector<bool>{true, false, true}));
     ui::setScreenAwake(false);
     ui::setScreenAwake(true);
     assert((findingChanges == std::vector<bool>{true, false, true, false, true}));
@@ -1324,6 +1343,139 @@ void checkRandomizedInteractions()
     }
 }
 
+void checkEmojiPicker()
+{
+    freshChat();
+    const auto sends = fakeCanned.sent.size();
+    const auto holdSpace = [] { input(INPUT_BROKER_ANYKEY, INPUT_BROKER_MSG_EMOTE_LIST); };
+    holdSpace();
+    draw(Page::Chat);
+    assert(!ui::emojiComposeScope());
+    select();
+    holdSpace();
+    draw(Page::Reply);
+    select();
+    holdSpace();
+    draw(Page::Quick);
+    input(INPUT_BROKER_BACK);
+    next();
+    select();
+    holdSpace();
+    draw(Page::Compose);
+    const auto firstScope = ui::emojiComposeScope();
+    assert(firstScope && snapshot.draft.empty());
+    type("A B");
+    draw(Page::Compose);
+    assert(snapshot.draft == "A B" && ui::emojiComposeScope() == firstScope);
+    fakeScreen.overlayShowing = true;
+    assert(!ui::emojiComposeScope());
+    holdSpace();
+    draw(Page::Compose);
+    fakeScreen.overlayShowing = false;
+    assert(!ui::emojiComposeScope());
+    draw(Page::Compose);
+    assert(ui::emojiComposeScope() && ui::emojiComposeScope() != firstScope);
+
+    holdSpace();
+    assert(!ui::emojiComposeScope());
+    select();
+    draw(Page::Emoji);
+    assert(snapshot.draft == "A B" && snapshot.emojiPage == 0 && snapshot.selected == 0);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Favorites  1 / " + std::to_string(emoji::pageCount()), FONT_SMALL_LOCAL));
+    assert(textPosition("Thumbs up", FONT_SMALL_LOCAL));
+    assert(textPosition("Red heart", FONT_SMALL_LOCAL));
+    assert(textPosition("House", FONT_SMALL_LOCAL));
+    size_t thumbsBytes = 0;
+    const auto *thumbs = graphics::EmoteRenderer::findEmoteAt(emoji::pageAt(0).entries[0].utf8, 0, thumbsBytes);
+    assert(thumbs && thumbsBytes == sizeof(u8"👍") - 1);
+    const auto pickerGlyph = emotePosition(*thumbs, 32);
+    assert(pickerGlyph && pickerGlyph->x < 120 && pickerGlyph->y < 86);
+    const auto initialPixels = display.pixels;
+    writePreview("emoji-picker.ppm");
+#endif
+    previous();
+    draw(Page::Emoji);
+    assert(snapshot.emojiPage == 0 && snapshot.selected == 0);
+    next(8);
+    draw(Page::Emoji);
+    assert(snapshot.emojiPage == 1 && snapshot.selected == 0);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Smiles  2 / " + std::to_string(emoji::pageCount()), FONT_SMALL_LOCAL));
+    assert(display.pixels != initialPixels);
+#endif
+    previous();
+    draw(Page::Emoji);
+    assert(snapshot.emojiPage == 0 && snapshot.selected == 7);
+    next(200);
+    draw(Page::Emoji);
+    const auto lastPage = emoji::pageCount() - 1;
+    assert(snapshot.emojiPage == lastPage && snapshot.selected == static_cast<int>(emoji::pageAt(lastPage).count) - 1);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Compose);
+    assert(snapshot.draft == "A B" && fakeCanned.sent.size() == sends);
+
+    holdSpace();
+    draw(Page::Emoji);
+    next();
+    select();
+    draw(Page::Compose);
+    assert(snapshot.draft == u8"A B❤️" && fakeCanned.sent.size() == sends);
+#ifndef CONTROLLER_ONLY
+    size_t consumed = 0;
+    const auto *heart = graphics::EmoteRenderer::findEmoteAt(snapshot.draft, 3, consumed);
+    assert(heart && consumed == sizeof(u8"❤️") - 1 && emotePosition(*heart));
+#endif
+    input(INPUT_BROKER_BACK);
+    draw(Page::Compose);
+    assert(snapshot.draft == "A B");
+    holdSpace();
+    draw(Page::Emoji);
+    select();
+    draw(Page::Compose);
+    assert(snapshot.draft == u8"A B👍" && fakeCanned.sent.size() == sends);
+    select();
+    holdSpace();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 0 && fakeCanned.sent.size() == sends);
+    next();
+    select();
+    draw(Page::Chat);
+    assert(fakeCanned.sent.size() == sends + 1 && fakeCanned.sent.back() == u8"A B👍");
+
+    const std::string nearlyFull(MAX_TEXT_LENGTH - 1, 'X');
+    type(nearlyFull);
+    draw(Page::Compose);
+    holdSpace();
+    draw(Page::Emoji);
+    select();
+    draw(Page::Emoji);
+    assert(snapshot.emojiFull && snapshot.draft == nearlyFull && fakeCanned.sent.size() == sends + 1);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("No room for this emoji", FONT_SMALL_LOCAL));
+#endif
+    input(INPUT_BROKER_CANCEL);
+    draw(Page::Compose);
+    assert(snapshot.draft == nearlyFull);
+    for (size_t i = 1; i < sizeof(u8"👍") - 1; ++i)
+        input(INPUT_BROKER_BACK);
+    holdSpace();
+    draw(Page::Emoji);
+    select();
+    draw(Page::Compose);
+    assert(snapshot.draft.size() == MAX_TEXT_LENGTH && snapshot.draft.substr(MAX_TEXT_LENGTH - 4) == u8"👍");
+    input(INPUT_BROKER_BACK);
+    draw(Page::Compose);
+    assert(snapshot.draft == nearlyFull.substr(0, MAX_TEXT_LENGTH - 4));
+    const auto awakeScope = ui::emojiComposeScope();
+    ui::setScreenAwake(false);
+    assert(!ui::emojiComposeScope());
+    ui::setScreenAwake(true);
+    draw(Page::Compose);
+    assert(ui::emojiComposeScope() && ui::emojiComposeScope() != awakeScope);
+    ui::resetToHome();
+}
+
 int main()
 {
     meshtastic_NodeInfoLite alex;
@@ -1343,6 +1495,7 @@ int main()
     checkEdgePayloads();
     checkLocationControls();
     checkFindFamily();
+    checkEmojiPicker();
     checkRandomizedInteractions();
 #ifdef CONTROLLER_ONLY
     std::cout << "Pager Family controller checks passed\n";
