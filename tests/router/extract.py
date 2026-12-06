@@ -38,7 +38,7 @@ receive = re.search(r"^void Router::handleReceived\([^\n]*\n\{\n.*?^\}\s*$", rou
 if not receive:
     sys.exit("Cannot identify Router::handleReceived in the upstream source.")
 gate = re.search(
-    r"^#ifdef PAGER_FAMILY_UI\n(    if \(graphics::PagerFamilyLocation::isRecord\(\*p\)\) \{\n"
+    r"^#ifdef PAGER_FAMILY_UI\n(    if \(graphics::PagerFamilyLocation::isFamilyRecord\(\*p\)\) \{\n"
     r".*?^    \})\n#endif\n\s*// call modules here",
     receive[0],
     re.MULTILINE | re.DOTALL,
@@ -57,7 +57,9 @@ if not send:
     sys.exit("Cannot identify Router::send in the upstream source.")
 guarded_mqtt = (r"if\s*\(\s*p_decoded\s*&&\s*moduleConfig\.mqtt\.enabled\s*&&\s*isFromUs\(p\)\s*&&\s*mqtt\s*\)"
                 r"\s*\{\s*mqtt->onSend\(\*p,\s*\*p_decoded,\s*chIndex\);")
-if (not re.search(r"\bprivateLocation\s*=\s*graphics::PagerFamilyLocation::isRecord\(\*p\);", send[0])
+if (not re.search(r"\bprivateLocation\s*=\s*privatePositionRoute\(\*p\);", send[0])
+        or "if (privateLocation && !graphics::PagerFamilyLocation::isPendingPosition(*p))" not in send[0]
+        or "if (isFromUs(p) && !privateLocation)" not in send[0]
         or not re.search(r"\bp_decoded\s*=\s*privateLocation\s*\?\s*nullptr\s*:\s*packetPool\.allocCopy\(\*p\);", send[0])
         or not re.search(guarded_mqtt, send[0])
         or send[0].count("mqtt->onSend(") != 1):

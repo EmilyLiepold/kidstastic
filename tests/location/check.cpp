@@ -1,6 +1,7 @@
 #include "gps/GPS.h"
 #include "graphics/PagerFamilyLocation.h"
 #include "graphics/PagerFamilyLocationData.h"
+#include "graphics/PagerFamilyStockPosition.h"
 #include "mesh/Channels.h"
 #include "mesh/Router.h"
 #include <Preferences.h>
@@ -11,9 +12,11 @@
 #include <esp_timer.h>
 #include <iostream>
 #include <mbedtls/md.h>
+#include <pb_encode.h>
 
 namespace location = graphics::PagerFamilyLocation;
 namespace data = graphics::PagerFamilyLocationData;
+namespace stock = graphics::PagerFamilyStockPosition;
 using location::ShareStatus;
 
 constexpr ChannelIndex PRIMARY = 0;
@@ -72,6 +75,7 @@ int Router::sendLocal(meshtastic_MeshPacket *packet, RxSource source)
         return queueResult;
     if (beforeEncrypt)
         beforeEncrypt();
+    assert(location::isPendingPosition(*packet) || beforeEncrypt);
     authorized = location::encryptionKey(*packet, appliedKey, appliedHash);
     if (!authorized)
         return meshtastic_Routing_Error_NO_CHANNEL;
@@ -250,11 +254,16 @@ meshtastic_MeshPacket checkSend(const CryptoKey &key)
     assert(location::shareAfterText(FAMILY, scope, 45) == ShareStatus::QueueFailed);
     radio.queueResult = ERRNO_OK;
     bind(46, key);
-    failHostDigest = true;
-    const int releasesBefore = packetPool.released;
+    radio.beforeEncrypt = [] {
+        auto otherPacket = radio.pending;
+        CryptoKey key;
+        uint8_t hash = 0;
+        assert(!location::isPendingPosition(otherPacket));
+        assert(!location::encryptionKey(otherPacket, key, hash));
+        assert(location::isPendingPosition(radio.pending));
+        radio.pending.decoded.want_response = true;
+    };
     assert(location::shareAfterText(FAMILY, scope, 46) == ShareStatus::Blocked);
-    assert(packetPool.released == releasesBefore + 1);
-    failHostDigest = false;
     bind(47, key);
     radio.beforeEncrypt = [] { radio.pending.decoded.payload.bytes[6] ^= 1; };
     assert(location::shareAfterText(FAMILY, scope, 47) == ShareStatus::Blocked && !radio.authorized);
@@ -278,13 +287,11 @@ meshtastic_MeshPacket checkSend(const CryptoKey &key)
     assert(radio.sent.size() == 1 && radio.authorized);
     const auto packet = radio.sent.front();
     assert(packet.channel == FAMILY && packet.to == NODENUM_BROADCAST && packet.from == LOCAL_NODE);
-    assert(packet.priority == meshtastic_MeshPacket_Priority_DEFAULT && location::isRecord(packet));
-    assert(packet.decoded.portnum == meshtastic_PortNum_PRIVATE_APP && packet.decoded.payload.size == 33);
+    assert(packet.priority == meshtastic_MeshPacket_Priority_DEFAULT && location::isFamilyRecord(packet));
+    assert(packet.decoded.portnum == meshtastic_PortNum_POSITION_APP && packet.decoded.payload.size > 0);
     assert(!packet.decoded.want_response && !packet.via_mqtt);
-    const auto *bytes = packet.decoded.payload.bytes;
-    assert(bytes[0] == 'F' && bytes[1] == 'P' && bytes[2] == 'L' && bytes[3] == 1);
     data::Position decoded;
-    assert(data::decode(bytes + 4, data::Payload{}.size(), decoded));
+    assert(stock::decode(packet, decoded) == stock::DecodeResult::Timed);
     assert(decoded.latitudeI == gpsFix.latitudeI && decoded.longitudeI == gpsFix.longitudeI && decoded.sampleUtc == UTC);
 
     uint8_t expectedHash = 'F' ^ 'a' ^ 'm' ^ 'i' ^ 'l' ^ 'y';
@@ -344,6 +351,15 @@ std::size_t memberCount()
 
 meshtastic_MeshPacket checkReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
 {
+    data::Payload wire;
+    assert(data::encode(gpsFix, wire));
+    packet.decoded.portnum = meshtastic_PortNum_PRIVATE_APP;
+    packet.decoded.payload.size = 33;
+    auto *bytes = packet.decoded.payload.bytes;
+    const uint8_t magic[]{'F', 'P', 'L', 1};
+    std::copy(std::begin(magic), std::end(magic), bytes);
+    std::copy(wire.begin(), wire.end(), bytes + sizeof(magic));
+    tagPeer(packet, key);
     location::receive(packet);
     assert(memberCount() == 0);
     packet.from = 42;
@@ -400,6 +416,64 @@ meshtastic_MeshPacket checkReceive(meshtastic_MeshPacket packet, const CryptoKey
     haveFix = true;
     assert(location::setShareEnabled(true));
     return packet;
+}
+
+void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
+{
+    resetChannels(privateFixture(90));
+    resetChannels(key);
+    packet.from = 42;
+    packet.id = 5000;
+    auto other = packet;
+    other.channel = OTHER;
+    assert(location::isFamilyRecord(packet) && !location::isFamilyRecord(other));
+    location::receive(other);
+    other = packet;
+    other.via_mqtt = true;
+    location::receive(other);
+    gpsUtc = 0;
+    assert(!location::receiveTimeReady());
+    location::receive(packet);
+    assert(memberCount() == 0);
+    gpsUtc = UTC;
+    assert(location::receiveTimeReady());
+
+    meshtastic_Position phone = meshtastic_Position_init_zero;
+    phone.has_latitude_i = phone.has_longitude_i = true;
+    phone.latitude_i = 250000;
+    phone.longitude_i = 50000;
+    phone.location_source = meshtastic_Position_LocSource_LOC_EXTERNAL;
+    phone.time = UTC;
+    auto encodePhone = [&] {
+        auto output = pb_ostream_from_buffer(packet.decoded.payload.bytes, sizeof(packet.decoded.payload.bytes));
+        assert(pb_encode(&output, &meshtastic_Position_msg, &phone));
+        packet.decoded.payload.size = output.bytes_written;
+        ++packet.id;
+    };
+
+    encodePhone();
+    location::receive(packet);
+    std::array<location::FamilyMember, data::MAX_LOCATIONS> members{};
+    bool ownFresh = false;
+    assert(location::list(members.data(), members.size(), ownFresh) == 1);
+    assert(members[0].ageSeconds == UINT32_MAX && !members[0].hasDistance && members[0].stale);
+
+    phone.timestamp = UTC - 3;
+    encodePhone();
+    location::receive(packet);
+    assert(location::list(members.data(), members.size(), ownFresh) == 1 && ownFresh);
+    assert(members[0].sender == packet.from && members[0].ageSeconds == 3 && members[0].hasDistance);
+    phone.timestamp = UTC - 8;
+    encodePhone();
+    location::receive(packet);
+    phone.timestamp = 0;
+    encodePhone();
+    location::receive(packet);
+    assert(location::list(members.data(), members.size(), ownFresh) == 1);
+    assert(members[0].ageSeconds == 3 && members[0].hasDistance);
+    resetChannels(privateFixture(90));
+    resetChannels(key);
+    assert(memberCount() == 0);
 }
 
 void checkUnsafeChannels(const meshtastic_MeshPacket &peer, const CryptoKey &key)
@@ -472,7 +546,8 @@ int main()
     checkConsentRevocation(key);
     checkRadioTrackingCapacity(key);
     const auto sent = checkSend(key);
+    checkStockReceive(sent, key);
     const auto peer = checkReceive(sent, key);
     checkUnsafeChannels(peer, key);
-    std::cout << "Family location backend preferences, send binding, authentication, and channel privacy checks passed\n";
+    std::cout << "Family location backend send binding, stock fixes, legacy authentication, and channel privacy checks passed\n";
 }

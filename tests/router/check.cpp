@@ -217,16 +217,18 @@ enum RxSource { RX_SRC_LOCAL, RX_SRC_USER, RX_SRC_RADIO };
 
 namespace graphics::PagerFamilyLocation {
     constexpr int PRIVATE_APP = 256;
+    constexpr int POSITION_APP = 3;
     std::vector<PacketId> accepted;
 
-    bool isRecord(const meshtastic_MeshPacket &packet)
+    bool isFamilyRecord(const meshtastic_MeshPacket &packet)
     {
-        return packet.which_payload_variant == meshtastic_MeshPacket_decoded_tag && packet.decoded.portnum == PRIVATE_APP;
+        return packet.which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
+               (packet.decoded.portnum == PRIVATE_APP || (packet.decoded.portnum == POSITION_APP && packet.channel == 4));
     }
 
     void receive(const meshtastic_MeshPacket &packet)
     {
-        assert(isRecord(packet));
+        assert(isFamilyRecord(packet));
         accepted.push_back(packet.id);
     }
 }
@@ -256,10 +258,13 @@ void checkLocationReceiveGate()
         bool viaMqtt = false;
         int originalVariant = meshtastic_MeshPacket_encrypted_tag;
         bool skip = false;
-        bool location = true;
+        int port = PRIVATE_APP;
+        uint32_t channel = 4;
     };
     constexpr Case cases[]{
         {},
+        {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, false,
+         meshtastic_MeshPacket_encrypted_tag, false, POSITION_APP},
         {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, true},
         {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_MQTT},
         {RX_SRC_USER},
@@ -267,7 +272,8 @@ void checkLocationReceiveGate()
         {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, false, 0},
         {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, false, meshtastic_MeshPacket_decoded_tag},
         {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, false, meshtastic_MeshPacket_encrypted_tag, true},
-        {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, false, meshtastic_MeshPacket_encrypted_tag, false, false},
+        {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, false,
+         meshtastic_MeshPacket_encrypted_tag, false, POSITION_APP, 0},
     };
     ReceiveGate gate;
     PacketId id = 40;
@@ -277,16 +283,17 @@ void checkLocationReceiveGate()
         packet.id = id++;
         packet.via_mqtt = test.viaMqtt;
         packet.transport_mechanism = test.transport;
-        if (test.location)
-            packet.decoded.portnum = PRIVATE_APP;
+        packet.channel = test.channel;
+        packet.decoded.portnum = test.port;
         meshtastic_MeshPacket original = packet;
         original.which_payload_variant = test.originalVariant;
         const int releases = packetPool.releases;
         auto *copy = test.originalVariant ? packetPool.allocCopy(original) : nullptr;
         gate.handle(&packet, test.source, copy, test.skip);
         assert(packetPool.copies == 0 && packetPool.releases == releases + 1);
-        assert((accepted == std::vector<PacketId>{40} && gate.relayed == accepted));
-        assert(gate.genericCalls == (test.location ? 0 : 1));
+        const auto expectedAccepted = packet.id == 40 ? std::vector<PacketId>{40} : std::vector<PacketId>{40, 41};
+        assert(accepted == expectedAccepted && gate.relayed == accepted);
+        assert(gate.genericCalls == (test.channel == 4 ? 0 : 1));
     }
 }
 

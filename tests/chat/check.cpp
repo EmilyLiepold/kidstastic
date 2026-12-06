@@ -53,6 +53,7 @@ bool alerts::setMode(Mode mode)
 bool sharing = false;
 bool failShareSave = false;
 bool ownFresh = false;
+bool locationTimeReady = true;
 location::ShareStatus previewStatus = location::ShareStatus::Ready;
 location::ShareStatus sentStatus = location::ShareStatus::Queued;
 uint32_t previewAge = 4062;
@@ -110,6 +111,7 @@ size_t location::list(FamilyMember *members, size_t capacity, bool &current)
     return count;
 }
 void location::setFinding(bool finding) { findingChanges.push_back(finding); }
+bool location::receiveTimeReady() { return locationTimeReady; }
 
 struct FrameSnapshot {
     Page page{};
@@ -131,6 +133,7 @@ struct FrameSnapshot {
     std::vector<LocationRow> locations;
     bool ownFresh = false;
     uint32_t gpsFixAgeMs = UINT32_MAX;
+    bool locationTimeReady = true;
 } snapshot;
 
 namespace graphics::PagerFamilyChatView
@@ -159,7 +162,8 @@ int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
     snapshot = {frame.page, frame.messages, frame.presets, frame.draft, frame.selected,
                 frame.scrollY, maxScroll, frame.followLatest, frame.unread, frame.sendFailed,
                 frame.alertMode, frame.settingsFailed, frame.batteryPercent, frame.charging, frame.shareLocation, frame.location,
-                frame.locations ? *frame.locations : std::vector<LocationRow>{}, frame.ownLocationFresh, frame.gpsFixAgeMs};
+                frame.locations ? *frame.locations : std::vector<LocationRow>{}, frame.ownLocationFresh, frame.gpsFixAgeMs,
+                frame.locationTimeReady};
     return maxScroll;
 }
 }
@@ -1131,9 +1135,21 @@ void checkFindFamily()
     assert(findingChanges == std::vector<bool>{true});
     assert(snapshot.locations.empty() && !snapshot.ownFresh);
 #ifndef CONTROLLER_ONLY
-    assert(textPosition("No family locations yet", FONT_MEDIUM_LOCAL));
+    assert(textPosition("No Family locations yet", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Share a location from another Family radio.", FONT_SMALL_LOCAL));
     assert(textPosition("No current GPS fix", FONT_SMALL_LOCAL));
 #endif
+    locationTimeReady = false;
+    draw(Page::FindFamily);
+    assert(!snapshot.locationTimeReady);
+#ifndef CONTROLLER_ONLY
+    const auto waiting = textPosition("Waiting for GPS time", FONT_SMALL_LOCAL);
+    assert(waiting && waiting->x > 260 && waiting->y < 26);
+    assert(textPosition("Enable GPS and move into open sky.", FONT_SMALL_LOCAL));
+    assert(!textPosition("No current GPS fix", FONT_SMALL_LOCAL));
+    assert(!textPosition("Share a location from another Family radio.", FONT_SMALL_LOCAL));
+#endif
+    locationTimeReady = true;
 
     const std::string fourthName = "A fourth family member";
     meshtastic_NodeInfoLite fourth;
@@ -1149,9 +1165,13 @@ void checkFindFamily()
     draw(Page::FindFamily);
     assert(snapshot.ownFresh && snapshot.locations[0].distance == "460 m NE");
     assert(snapshot.locations[1].distance.empty() && snapshot.locations[1].age == "Stale | 10 min ago");
+    fixes[2].ageSeconds = UINT32_MAX;
+    draw(Page::FindFamily);
+    assert(snapshot.locations[2].distance.empty() && snapshot.locations[2].age == "Fix time unknown");
 #ifndef CONTROLLER_ONLY
     assert(textPosition("460 m NE", FONT_MEDIUM_LOCAL));
     assert(textPosition("Stale | 10 min ago", FONT_SMALL_LOCAL));
+    assert(textPosition("Fix time unknown", FONT_SMALL_LOCAL));
     assert(!textPosition(fourthName, FONT_MEDIUM_LOCAL));
     writePreview("find-family.ppm");
 #endif
