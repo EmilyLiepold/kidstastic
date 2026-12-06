@@ -1,0 +1,2343 @@
+diff --git a/src/graphics/Screen.cpp b/src/graphics/Screen.cpp
+index 39de336ea9c1d7d51b767d253acae2467c233eb0..d725c385abfcc39fce47d8756aaf342b0f89164b 100644
+--- a/src/graphics/Screen.cpp
++++ b/src/graphics/Screen.cpp
+@@ -29,6 +29,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ #if HAS_SCREEN
+ #include "EInkParallelDisplay.h"
+ #include <OLEDDisplay.h>
++#ifdef PAGER_FAMILY_UI
++#include "PagerFamilyUI.h"
++#endif
+ 
+ #include "DisplayFormatters.h"
+ #include "TimeFormatters.h"
+@@ -514,6 +517,9 @@ void Screen::handleSetOn(bool on, FrameCallback einkScreensaver)
+ 
+     if (on != screenOn) {
+         if (on) {
++#ifdef PAGER_FAMILY_UI
++            graphics::PagerFamilyUI::resetToHome();
++#endif
+             LOG_INFO("Turn on screen");
+             powerMon->setState(meshtastic_PowerMon_State_Screen_On);
+ #ifdef T_WATCH_S3
+@@ -1131,6 +1137,22 @@ void Screen::setFrames(FrameFocus focus)
+         return;
+     }
+ 
++#ifdef PAGER_FAMILY_UI
++    if (!error_code) {
++        static FrameCallback familyFrames[] = {graphics::PagerFamilyUI::drawFrame};
++        static OverlayCallback familyOverlays[] = {NotificationRenderer::drawBannercallback};
++        showingNormalScreen = true;
++        framesetInfo = FramesetInfo{};
++        framesetInfo.frameCount = 1;
++        frameCount = 1;
++        indicatorIcons.clear();
++        moduleFrames.clear();
++        ui->setOverlays(familyOverlays, 1);
++        setFrameImmediateDraw(familyFrames);
++        return;
++    }
++#endif
++
+     uint8_t originalPosition = ui->getUiState()->currentFrame;
+     uint8_t previousFrameCount = framesetInfo.frameCount;
+     FramesetInfo fsi; // Location of specific frames, for applying focus parameter
+@@ -1801,7 +1823,9 @@ int Screen::handleUIFrameEvent(const UIFrameEvent *event)
+         // Jump directly to the Text Message screen
+         else if (event->action == UIFrameEvent::Action::SWITCH_TO_TEXTMESSAGE) {
+             setFrames(FOCUS_PRESERVE); // preserve current frame ordering
++#ifndef PAGER_FAMILY_UI
+             ui->switchToFrame(framesetInfo.positions.textMessage);
++#endif
+             setFastFramerate(); // force redraw ASAP
+         }
+     }
+@@ -1833,7 +1857,11 @@ int Screen::handleInputEvent(const InputEvent *event)
+ #endif
+     if (NotificationRenderer::isOverlayBannerShowing()) {
+         NotificationRenderer::inEvent = *event;
++#ifdef PAGER_FAMILY_UI
++        static OverlayCallback overlays[] = {NotificationRenderer::drawBannercallback};
++#else
+         static OverlayCallback overlays[] = {graphics::UIRenderer::drawNavigationBar, NotificationRenderer::drawBannercallback};
++#endif
+         ui->setOverlays(overlays, sizeof(overlays) / sizeof(overlays[0]));
+         setFastFramerate(); // Draw ASAP
+         ui->update();
+@@ -1841,6 +1869,12 @@ int Screen::handleInputEvent(const InputEvent *event)
+         menuHandler::handleMenuSwitch(dispdev);
+         return 0;
+     }
++#ifdef PAGER_FAMILY_UI
++    if (showingNormalScreen && !error_code && graphics::PagerFamilyUI::handleInputEvent(*event)) {
++        setFastFramerate();
++    }
++    // Keep stock shortcuts from bypassing the Family channel and confirmation screen.
++#else
+     // UP/DOWN in message screen scrolls through message threads
+     if (ui->getUiState()->currentFrame == framesetInfo.positions.textMessage) {
+ 
+@@ -2010,6 +2044,7 @@ int Screen::handleInputEvent(const InputEvent *event)
+         }
+     }
+ 
++#endif
+     return 0;
+ }
+ 
+diff --git a/src/graphics/TFTDisplay.cpp b/src/graphics/TFTDisplay.cpp
+index ea700ef3eb966e68a2d34ab05763705197f1155d..21e957035fa3de29df9edbccc49bd2a69d6ecdd1 100644
+--- a/src/graphics/TFTDisplay.cpp
++++ b/src/graphics/TFTDisplay.cpp
+@@ -1154,6 +1154,11 @@ static LGFX *tft = nullptr;
+ #include "TFTDisplay.h"
+ #include <SPI.h>
+ 
++#ifdef PAGER_FAMILY_UI
++#include "graphics/draw/NotificationRenderer.h"
++#include <esp32-hal-psram.h>
++#endif
++
+ #ifdef UNPHONE
+ #include "unPhone.h"
+ extern unPhone unphone;
+@@ -1195,6 +1200,9 @@ TFTDisplay::TFTDisplay(uint8_t address, int sda, int scl, OLEDDISPLAY_GEOMETRY g
+ 
+ TFTDisplay::~TFTDisplay()
+ {
++#ifdef PAGER_FAMILY_UI
++    free(previousFamilyFrame);
++#endif
+     // Clean up allocated line pixel buffer to prevent memory leak
+     if (linePixelBuffer != nullptr) {
+         free(linePixelBuffer);
+@@ -1202,14 +1210,58 @@ TFTDisplay::~TFTDisplay()
+     }
+ }
+ 
++#ifdef PAGER_FAMILY_UI
++void TFTDisplay::displayFamilyFrame(const uint16_t *pixels)
++{
++    const size_t rowBytes = displayWidth * sizeof(*pixels);
++    int firstRow = 0;
++    int endRow = displayHeight;
++    if (previousFamilyFrame && showingFamilyFrame && !refreshFamilyFrame) {
++        while (firstRow < endRow &&
++               memcmp(previousFamilyFrame + firstRow * displayWidth, pixels + firstRow * displayWidth, rowBytes) == 0)
++            ++firstRow;
++        while (endRow > firstRow && memcmp(previousFamilyFrame + (endRow - 1) * displayWidth,
++                                           pixels + (endRow - 1) * displayWidth, rowBytes) == 0)
++            --endRow;
++    } else if (!previousFamilyFrame && !showingFamilyFrame) {
++        previousFamilyFrame = static_cast<uint16_t *>(ps_malloc(rowBytes * displayHeight));
++    }
++
++    if (firstRow < endRow) {
++        const auto *changedPixels = pixels + firstRow * displayWidth;
++        const bool previousByteOrder = tft->getSwapBytes();
++        tft->setSwapBytes(true); // LovyanGFX interprets uint16_t input as native RGB565 in this mode.
++        tft->pushImage(0, firstRow, displayWidth, endRow - firstRow, changedPixels);
++        tft->setSwapBytes(previousByteOrder);
++        if (previousFamilyFrame)
++            memcpy(previousFamilyFrame + firstRow * displayWidth, changedPixels, (endRow - firstRow) * rowBytes);
++    }
++    showingFamilyFrame = true;
++    refreshFamilyFrame = false;
++}
++#endif
++
+ // Write the buffer to the display memory
+ void TFTDisplay::display(bool fromBlank)
+ {
++    concurrency::LockGuard g(spiLock);
++
++#ifdef PAGER_FAMILY_UI
++    const auto *familyFrame = pendingFamilyFrame;
++    pendingFamilyFrame = nullptr;
++    if (familyFrame && !fromBlank && !graphics::NotificationRenderer::isOverlayBannerShowing()) {
++        displayFamilyFrame(familyFrame);
++        return;
++    }
++    if (showingFamilyFrame) {
++        fromBlank = true;
++        showingFamilyFrame = false;
++    }
++#endif
++
+     if (fromBlank)
+         tft->fillScreen(TFT_BLACK);
+ 
+-    concurrency::LockGuard g(spiLock);
+-
+     uint32_t x, y;
+     uint32_t y_byteIndex;
+     uint8_t y_byteMask;
+@@ -1351,6 +1403,9 @@ void TFTDisplay::sendCommand(uint8_t com)
+     // handle display on/off directly
+     switch (com) {
+     case DISPLAYON: {
++#ifdef PAGER_FAMILY_UI
++        refreshFamilyFrame = true;
++#endif
+         // LOG_DEBUG("Display on");
+         backlightEnable->set(true);
+ #if ARCH_PORTDUINO
+diff --git a/src/graphics/TFTDisplay.h b/src/graphics/TFTDisplay.h
+index a64922d23abfc06d206cd0f430dd185b18d61c39..c9ac0c6d9c300cf6c91046b5c1827335432896e8 100644
+--- a/src/graphics/TFTDisplay.h
++++ b/src/graphics/TFTDisplay.h
+@@ -26,6 +26,10 @@ class TFTDisplay : public OLEDDisplay
+     // Write the buffer to the display memory
+     virtual void display() override { display(false); };
+     virtual void display(bool fromBlank);
++#ifdef PAGER_FAMILY_UI
++    // Lend one native RGB565 frame, in display order, until the next display() call.
++    void setFamilyFrame(const uint16_t *pixels) { pendingFamilyFrame = pixels; }
++#endif
+     void sdlLoop();
+ 
+     // Turn the display upside down
+@@ -63,4 +67,12 @@ class TFTDisplay : public OLEDDisplay
+     virtual bool connect() override;
+ 
+     uint16_t *linePixelBuffer = nullptr;
+-};
+\ No newline at end of file
++#ifdef PAGER_FAMILY_UI
++  private:
++    void displayFamilyFrame(const uint16_t *pixels);
++    const uint16_t *pendingFamilyFrame = nullptr;
++    uint16_t *previousFamilyFrame = nullptr;
++    bool showingFamilyFrame = false;
++    bool refreshFamilyFrame = true;
++#endif
++};
+diff --git a/src/graphics/draw/MessageRenderer.cpp b/src/graphics/draw/MessageRenderer.cpp
+index 2fd9bf54108d217c3b0294dbed6db5acfc08e885..06efd42fc807c15a9457ce1b424359010a1d2c12 100644
+--- a/src/graphics/draw/MessageRenderer.cpp
++++ b/src/graphics/draw/MessageRenderer.cpp
+@@ -939,6 +939,10 @@ std::vector<int> calculateLineHeights(const std::vector<std::string> &lines, con
+ 
+ void handleNewMessage(OLEDDisplay *display, const StoredMessage &sm, const meshtastic_MeshPacket &packet)
+ {
++#ifdef PAGER_FAMILY_UI
++    // The Pager frame handles its own notification and thread focus.
++    return;
++#endif
+     if (packet.from != 0) {
+         hasUnreadMessage = true;
+ 
+diff --git a/src/input/InputBroker.cpp b/src/input/InputBroker.cpp
+index c84eb2c0c0e847cea9e0cfe8e4fa036f36a341e9..d9b9a5afda0a24b6ea8fccab581c39c96de2a1cd 100644
+--- a/src/input/InputBroker.cpp
++++ b/src/input/InputBroker.cpp
+@@ -123,6 +123,12 @@ int InputBroker::handleInputEvent(const InputEvent *event)
+     }
+ #endif
+ 
++#ifdef PAGER_FAMILY_UI
++    if (event && (event->inputEvent == INPUT_BROKER_SEND_PING || event->kbchar == INPUT_BROKER_SEND_PING)) {
++        return 0;
++    }
++#endif
++
+     this->notifyObservers(event);
+     return 0;
+ }
+diff --git a/src/mesh/MeshService.cpp b/src/mesh/MeshService.cpp
+index 952a6d2be3719989d5d36be660a59e215420c4f2..089b92701a68c83fdfd52157f9776de6914f0e25 100644
+--- a/src/mesh/MeshService.cpp
++++ b/src/mesh/MeshService.cpp
+@@ -244,7 +244,7 @@ ErrorCode MeshService::sendQueueStatusToPhone(const meshtastic_QueueStatus &qs,
+     return res ? ERRNO_OK : ERRNO_UNKNOWN;
+ }
+ 
+-void MeshService::sendToMesh(meshtastic_MeshPacket *p, RxSource src, bool ccToPhone)
++ErrorCode MeshService::sendToMesh(meshtastic_MeshPacket *p, RxSource src, bool ccToPhone)
+ {
+     uint32_t mesh_packet_id = p->id;
+     nodeDB->updateFrom(*p); // update our local DB for this packet (because phone might have sent position packets etc...)
+@@ -272,6 +272,7 @@ void MeshService::sendToMesh(meshtastic_MeshPacket *p, RxSource src, bool ccToPh
+     if (res == ERRNO_SHOULD_RELEASE) {
+         releaseToPool(p);
+     }
++    return res;
+ }
+ 
+ bool MeshService::trySendPosition(NodeNum dest, bool wantReplies)
+diff --git a/src/mesh/MeshService.h b/src/mesh/MeshService.h
+index 71fb544a038bec0c2059802f54eadeb751f7c67b..9122efdb6ba088913254e88176599b3e6569645b 100644
+--- a/src/mesh/MeshService.h
++++ b/src/mesh/MeshService.h
+@@ -164,7 +164,7 @@ class MeshService
+     /// Send a packet into the mesh - note p must have been allocated from packetPool.  We will return it to that pool after
+     /// sending. This is the ONLY function you should use for sending messages into the mesh, because it also updates the nodedb
+     /// cache
+-    void sendToMesh(meshtastic_MeshPacket *p, RxSource src = RX_SRC_LOCAL, bool ccToPhone = false);
++    ErrorCode sendToMesh(meshtastic_MeshPacket *p, RxSource src = RX_SRC_LOCAL, bool ccToPhone = false);
+ 
+     /** Attempt to cancel a previously sent packet from this _local_ node.  Returns true if a packet was found we could cancel */
+     bool cancelSending(PacketId id);
+diff --git a/src/mesh/NextHopRouter.cpp b/src/mesh/NextHopRouter.cpp
+index 49b54d1817de8f87d038b5893fcda8526dc8b914..7952c8fb87952ac6bbef0c3f1ccdfe8387560ab2 100644
+--- a/src/mesh/NextHopRouter.cpp
++++ b/src/mesh/NextHopRouter.cpp
+@@ -6,6 +6,10 @@
+ #endif
+ #include "NodeDB.h"
+ 
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyChannel.h"
++#endif
++
+ NextHopRouter::NextHopRouter() {}
+ 
+ PendingPacket::PendingPacket(meshtastic_MeshPacket *p, uint8_t numRetransmissions)
+@@ -273,6 +277,16 @@ int32_t NextHopRouter::doRetransmissions()
+         ++nextIt; // we use this odd pattern because we might be deleting it...
+         auto &p = it->second;
+ 
++#ifdef PAGER_FAMILY_UI
++        // Retrying a decoded packet after a config change could encrypt it under another channel's key.
++        if (p.familyFingerprint && (p.familyFingerprint != graphics::PagerFamilyChannel::fingerprint() ||
++                                    !graphics::PagerFamilyChannel::canSend())) {
++            cancelSending(it->first.node, it->first.id);
++            stopRetransmission(it->first);
++            continue;
++        }
++#endif
++
+         bool stillValid = true; // assume we'll keep this record around
+ 
+         // FIXME, handle 51 day rolloever here!!!
+diff --git a/src/mesh/NextHopRouter.h b/src/mesh/NextHopRouter.h
+index 42ef13cd9a739f676c932e3584b03b231b67ad1b..818eb5f2cc1d1b21fc7a0f9b93b8017eff0649cc 100644
+--- a/src/mesh/NextHopRouter.h
++++ b/src/mesh/NextHopRouter.h
+@@ -39,6 +39,10 @@ struct PendingPacket {
+     /** Starts at NUM_RETRANSMISSIONS -1 and counts down.  Once zero it will be removed from the list */
+     uint8_t numRetransmissions = 0;
+ 
++#ifdef PAGER_FAMILY_UI
++    uint32_t familyFingerprint = 0;
++#endif
++
+     PendingPacket() {}
+     explicit PendingPacket(meshtastic_MeshPacket *p, uint8_t numRetransmissions);
+ };
+@@ -152,4 +156,4 @@ class NextHopRouter : public FloodingRouter
+     /** Check if we should be rebroadcasting this packet if so, do so.
+      *  @return true if we did rebroadcast */
+     bool perhapsRebroadcast(const meshtastic_MeshPacket *p) override;
+-};
+\ No newline at end of file
++};
+diff --git a/src/mesh/ReliableRouter.cpp b/src/mesh/ReliableRouter.cpp
+index 42c24c783f6c5bc96ee1b7e9dc7522d27e14a8d1..d43c5ae39532ae5ac9481b0a2e922f251ddc08c7 100644
+--- a/src/mesh/ReliableRouter.cpp
++++ b/src/mesh/ReliableRouter.cpp
+@@ -8,6 +8,11 @@
+ #include "modules/NodeInfoModule.h"
+ #include "modules/RoutingModule.h"
+ 
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyChannel.h"
++#include "modules/CannedMessageModule.h"
++#endif
++
+ // ReliableRouter::ReliableRouter() {}
+ 
+ /**
+@@ -16,12 +21,20 @@
+  */
+ ErrorCode ReliableRouter::send(meshtastic_MeshPacket *p)
+ {
++#ifdef PAGER_FAMILY_UI
++    const auto familyFingerprint = p->want_ack ? graphics::PagerFamilyChannel::outgoingFingerprint(*p) : 0;
++    const GlobalPacketId packetKey(p);
++#endif
+     if (p->want_ack) {
+         DEBUG_HEAP_BEFORE;
+         auto copy = packetPool.allocCopy(*p);
+         DEBUG_HEAP_AFTER("ReliableRouter::send", copy);
+ 
++#ifdef PAGER_FAMILY_UI
++        startRetransmission(copy, NUM_RELIABLE_RETX)->familyFingerprint = familyFingerprint;
++#else
+         startRetransmission(copy, NUM_RELIABLE_RETX);
++#endif
+     }
+ 
+     /* If we have pending retransmissions, add the airtime of this packet to it, because during that time we cannot receive an
+@@ -33,7 +46,12 @@ ErrorCode ReliableRouter::send(meshtastic_MeshPacket *p)
+         }
+     }
+ 
+-    return isBroadcast(p->to) ? FloodingRouter::send(p) : NextHopRouter::send(p);
++    const auto result = isBroadcast(p->to) ? FloodingRouter::send(p) : NextHopRouter::send(p);
++#ifdef PAGER_FAMILY_UI
++    if (result != ERRNO_OK && familyFingerprint)
++        stopRetransmission(packetKey);
++#endif
++    return result;
+ }
+ 
+ bool ReliableRouter::shouldFilterReceived(const meshtastic_MeshPacket *p)
+@@ -51,14 +69,27 @@ bool ReliableRouter::shouldFilterReceived(const meshtastic_MeshPacket *p)
+         auto key = GlobalPacketId(getFrom(p), p->id);
+         auto old = findPendingPacket(key);
+         if (old) {
+-            LOG_DEBUG("Generate implicit ack");
+-            // NOTE: we do NOT check p->wantAck here because p is the INCOMING rebroadcast and that packet is not expected to be
+-            // marked as wantAck
+-            sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, old->packet->channel);
++            const bool heardOnRadio = p->transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA;
++#ifdef PAGER_FAMILY_UI
++            const bool familySend = old->familyFingerprint != 0;
++            // The ACK created here is local, even when the echo came from MQTT.
++            const bool sendImplicitAck = !familySend || heardOnRadio;
++#else
++            constexpr bool sendImplicitAck = true;
++#endif
++            if (sendImplicitAck) {
++                LOG_DEBUG("Generate implicit ack");
++                // The incoming rebroadcast is not expected to carry want_ack.
++                sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, old->packet->channel);
++            }
+ 
+             // Only stop retransmissions if the rebroadcast came via LoRa
+-            if (p->transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA) {
++            if (heardOnRadio) {
+                 stopRetransmission(key);
++#ifdef PAGER_FAMILY_UI
++                if (familySend && p->to == NODENUM_BROADCAST && cannedMessageModule)
++                    cannedMessageModule->onFamilyRadioRelay(p->id);
++#endif
+             }
+         } else {
+             LOG_DEBUG("Didn't find pending packet");
+@@ -191,4 +222,4 @@ bool ReliableRouter::shouldSuccessAckWithWantAck(const meshtastic_MeshPacket *p)
+     }
+ 
+     return false;
+-}
+\ No newline at end of file
++}
+diff --git a/src/modules/CannedMessageModule.cpp b/src/modules/CannedMessageModule.cpp
+index 7d528930a3cc1cab89780846814f6a57c29f7ad9..952469bd5a2888fba2e1d1242d6ee7b62e4bb1e9 100644
+--- a/src/modules/CannedMessageModule.cpp
++++ b/src/modules/CannedMessageModule.cpp
+@@ -14,6 +14,10 @@
+ #include "detect/ScanI2C.h"
+ #include "gps/RTC.h"
+ #include "graphics/EmoteRenderer.h"
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyChannel.h"
++#include "graphics/PagerFamilyUI.h"
++#endif
+ #include "graphics/Screen.h"
+ #include "graphics/SharedUIDisplay.h"
+ #include "graphics/draw/MessageRenderer.h"
+@@ -74,10 +78,29 @@ CannedMessageModule::CannedMessageModule()
+     } else {
+         LOG_INFO("CannedMessageModule is enabled");
+         moduleConfig.canned_message.enabled = true;
++#ifndef PAGER_FAMILY_UI
+         this->inputObserver.observe(inputBroker);
++#endif
+     }
+ }
+ 
++#ifdef PAGER_FAMILY_UI
++const char *CannedMessageModule::getFamilyPresets() const
++{
++    return cannedMessageModuleConfig.messages;
++}
++
++uint32_t CannedMessageModule::sendFamilyText(NodeNum dest, ChannelIndex channel, const char *message)
++{
++    return sendText(dest, channel, message, false);
++}
++
++void CannedMessageModule::onFamilyRadioRelay(uint32_t packetId)
++{
++    graphics::PagerFamilyUI::onDelivery(packetId, true);
++}
++#endif
++
+ void CannedMessageModule::LaunchWithDestination(NodeNum newDest, uint8_t newChannel)
+ {
+     // Do NOT override explicit broadcast replies
+@@ -1035,8 +1058,16 @@ int CannedMessageModule::handleEmotePickerInput(const InputEvent *event)
+     return 0;
+ }
+ 
+-void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const char *message, bool wantReplies)
++uint32_t CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const char *message, bool wantReplies)
+ {
++#ifdef PAGER_FAMILY_UI
++    (void)wantReplies;
++    if (dest != NODENUM_BROADCAST || !graphics::PagerFamilyChannel::canSend() ||
++        graphics::PagerFamilyChannel::find() != channel || !message || !message[0] ||
++        strnlen(message, MAX_MESSAGE_SIZE) >= MAX_MESSAGE_SIZE) {
++        return 0;
++    }
++#endif
+     lastDest = dest;
+     lastChannel = channel;
+     lastDestSet = true;
+@@ -1050,6 +1081,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+     this->lastSentNode = dest;
+     this->incoming = dest;
+ 
++#ifndef PAGER_FAMILY_UI
+     // Manually find the node by number to check PKI capability
+     meshtastic_NodeInfoLite *node = nullptr;
+     size_t numMeshNodes = nodeDB->getNumMeshNodes();
+@@ -1066,9 +1098,13 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+         p->pki_encrypted = true;
+         p->channel = 0; // force PKI
+     }
++#endif
+ 
+-    // Track this packet’s request ID for matching ACKs
+-    this->lastRequestId = p->id;
++    const uint32_t packetId = p->id;
++#ifndef PAGER_FAMILY_UI
++    // Track this packet’s request ID for matching ACKs.
++    this->lastRequestId = packetId;
++#endif
+ 
+     // Copy payload
+     p->decoded.payload.size = strlen(message);
+@@ -1079,11 +1115,13 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+         p->decoded.payload.bytes[p->decoded.payload.size] = '\0';
+     }
+ 
++#ifdef PAGER_FAMILY_UI
++    if (service->sendToMesh(p, RX_SRC_LOCAL, true) != ERRNO_OK)
++        return 0;
++#else
+     this->waitingForAck = true;
+-
+     // Send to mesh (PKI-encrypted if conditions above matched)
+     service->sendToMesh(p, RX_SRC_LOCAL, true);
+-
+     // Show banner immediately
+     if (screen) {
+         graphics::BannerOverlayOptions opts;
+@@ -1091,6 +1129,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+         opts.durationMs = 2000;
+         screen->showOverlayBanner(opts);
+     }
++#endif
+ 
+     // Save outgoing message
+     StoredMessage sm;
+@@ -1113,6 +1152,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+     } else {
+         sm.dest = dest;
+         sm.type = MessageType::DM_TO_US;
++#ifndef PAGER_FAMILY_UI
+         // Only add as favorite if our role is not router-like (ROUTER, ROUTER_LATE, CLIENT_BASE)
+         if (config.device.role != meshtastic_Config_DeviceConfig_Role_ROUTER &&
+             config.device.role != meshtastic_Config_DeviceConfig_Role_ROUTER_LATE &&
+@@ -1122,11 +1162,12 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+         } else {
+             LOG_DEBUG("Not favoriting node %x because role is router-like", dest);
+         }
++#endif
+     }
+     sm.ackStatus = AckStatus::NONE;
+-
+     messageStore.addLiveMessage(std::move(sm));
+ 
++#ifndef PAGER_FAMILY_UI
+     // Auto-switch thread view on outgoing message
+     if (sm.type == MessageType::BROADCAST) {
+         graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, sm.channelIndex);
+@@ -1143,6 +1184,8 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+     UIFrameEvent e;
+     e.action = UIFrameEvent::Action::SWITCH_TO_TEXTMESSAGE;
+     notifyObservers(&e);
++#endif
++    return packetId;
+ }
+ 
+ int32_t CannedMessageModule::runOnce()
+@@ -2107,6 +2150,7 @@ void CannedMessageModule::drawFrame(OLEDDisplay *display, OLEDDisplayUiState *st
+     }
+ }
+ 
++#ifndef PAGER_FAMILY_UI
+ // Return SNR limit based on modem preset
+ static float getSnrLimit(meshtastic_Config_LoRaConfig_ModemPreset preset)
+ {
+@@ -2148,9 +2192,21 @@ static const char *getSignalGrade(float snr, int32_t rssi, float snrLimit, int &
+         return "Bad";
+     }
+ }
++#endif
+ 
+ ProcessMessage CannedMessageModule::handleReceived(const meshtastic_MeshPacket &mp)
+ {
++#ifdef PAGER_FAMILY_UI
++    if (mp.which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
++        mp.decoded.portnum == meshtastic_PortNum_ROUTING_APP && mp.decoded.request_id && mp.to == nodeDB->getNodeNum() &&
++        mp.from == nodeDB->getNodeNum() &&
++        mp.transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_INTERNAL) {
++        meshtastic_Routing decoded = meshtastic_Routing_init_default;
++        if (pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, meshtastic_Routing_fields, &decoded) &&
++            decoded.which_variant == meshtastic_Routing_error_reason_tag && decoded.error_reason != meshtastic_Routing_Error_NONE)
++            graphics::PagerFamilyUI::onDelivery(mp.decoded.request_id, false);
++    }
++#else
+     // Only process routing ACK/NACK packets that are responses to our own outbound
+     if (mp.decoded.portnum == meshtastic_PortNum_ROUTING_APP && waitingForAck && mp.to == nodeDB->getNodeNum() &&
+         mp.decoded.request_id == this->lastRequestId) // only ACKs for our last sent packet
+@@ -2269,6 +2325,7 @@ ProcessMessage CannedMessageModule::handleReceived(const meshtastic_MeshPacket &
+             }
+         }
+     }
++#endif
+ 
+     return ProcessMessage::CONTINUE;
+ }
+@@ -2361,9 +2418,15 @@ void CannedMessageModule::handleSetCannedMessageModuleMessages(const char *from_
+ {
+     int changed = 0;
+ 
+-    if (*from_msg) {
++#ifndef PAGER_FAMILY_UI
++    if (*from_msg)
++#endif
++    {
+         changed |= strcmp(cannedMessageModuleConfig.messages, from_msg);
+         strncpy(cannedMessageModuleConfig.messages, from_msg, sizeof(cannedMessageModuleConfig.messages));
++#ifdef PAGER_FAMILY_UI
++        cannedMessageModuleConfig.messages[sizeof(cannedMessageModuleConfig.messages) - 1] = '\0';
++#endif
+         LOG_DEBUG("*** from_msg.text:%s", from_msg);
+     }
+ 
+diff --git a/src/modules/CannedMessageModule.h b/src/modules/CannedMessageModule.h
+index f6cb4d0117a12c50cb62b709e24e03caaaefd00c..7ed66d018752b46112522c7fd7957da4cdb019b6 100644
+--- a/src/modules/CannedMessageModule.h
++++ b/src/modules/CannedMessageModule.h
+@@ -58,6 +58,12 @@ class CannedMessageModule : public SinglePortModule, public Observable<const UIF
+     void LaunchRepeatDestination();
+     void LaunchFreetextWithDestination(NodeNum, uint8_t newChannel = 0);
+ 
++#ifdef PAGER_FAMILY_UI
++    uint32_t sendFamilyText(NodeNum dest, ChannelIndex channel, const char *message);
++    const char *getFamilyPresets() const;
++    void onFamilyRadioRelay(uint32_t packetId);
++#endif
++
+     // === Emote Picker navigation ===
+     int emotePickerIndex = 0; // Tracks currently selected emote in the picker
+ 
+@@ -92,11 +98,16 @@ class CannedMessageModule : public SinglePortModule, public Observable<const UIF
+     // === Packet Interest Filter ===
+     virtual bool wantPacket(const meshtastic_MeshPacket *p) override
+     {
++#ifdef PAGER_FAMILY_UI
++        return p->which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
++               p->decoded.portnum == meshtastic_PortNum_ROUTING_APP && p->decoded.request_id;
++#else
+         if (p->rx_rssi != 0)
+             lastRxRssi = p->rx_rssi;
+         if (p->rx_snr > 0)
+             lastRxSnr = p->rx_snr;
+         return (p->decoded.portnum == meshtastic_PortNum_ROUTING_APP) ? waitingForAck : false;
++#endif
+     }
+ 
+   protected:
+@@ -104,7 +115,7 @@ class CannedMessageModule : public SinglePortModule, public Observable<const UIF
+     virtual int32_t runOnce() override;
+ 
+     // === Transmission ===
+-    void sendText(NodeNum dest, ChannelIndex channel, const char *message, bool wantReplies);
++    uint32_t sendText(NodeNum dest, ChannelIndex channel, const char *message, bool wantReplies);
+     void drawHeader(OLEDDisplay *display, int16_t x, int16_t y, char *buffer);
+     int splitConfiguredMessages();
+     int getNextIndex();
+diff --git a/src/modules/ExternalNotificationModule.cpp b/src/modules/ExternalNotificationModule.cpp
+index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..83c4f4e54908300d358c28a59b7926da6ea553c4 100644
+--- a/src/modules/ExternalNotificationModule.cpp
++++ b/src/modules/ExternalNotificationModule.cpp
+@@ -24,6 +24,12 @@
+ #include "mesh/generated/meshtastic/rtttl.pb.h"
+ #include <Arduino.h>
+ 
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyAlerts.h"
++#include "graphics/PagerFamilyChannel.h"
++#include "mesh/Channels.h"
++#endif
++
+ #if defined(HAS_RGB_LED)
+ #include "AmbientLightingThread.h"
+ uint8_t red = 0;
+@@ -67,8 +73,23 @@ uint32_t externalTurnedOn[3] = {};
+ 
+ static const char *rtttlConfigFile = "/prefs/ringtone.proto";
+ 
++#ifdef PAGER_FAMILY_UI
++// Two quick pairs, with a slightly longer gap between them.
++static constexpr char familyRingtone[] = "Comms:d=16,o=6,b=180:c,32p,e,8p,c,32p,e,32p";
++#endif
++
+ int32_t ExternalNotificationModule::runOnce()
+ {
++#ifdef PAGER_FAMILY_UI
++    if (!familySoundPlaying)
++        return INT32_MAX;
++    if (!isSilenced && graphics::PagerFamilyAlerts::getMode() == graphics::PagerFamilyAlerts::Mode::Sound &&
++        audioThread->isPlaying())
++        return EXT_NOTIFICATION_FAST_THREAD_MS;
++    audioThread->stop();
++    familySoundPlaying = false;
++    return INT32_MAX;
++#else
+     if (!moduleConfig.external_notification.enabled) {
+         return INT32_MAX; // we don't need this thread here...
+     } else {
+@@ -157,6 +178,7 @@ int32_t ExternalNotificationModule::runOnce()
+ 
+         return delay;
+     }
++#endif
+ }
+ 
+ /**
+@@ -246,6 +268,13 @@ bool ExternalNotificationModule::nagging()
+ 
+ void ExternalNotificationModule::stopNow()
+ {
++#ifdef PAGER_FAMILY_UI
++    if (familySoundPlaying) {
++        audioThread->stop();
++        familySoundPlaying = false;
++    }
++    drv.stop();
++#else
+     LOG_INFO("Turning off external notification: ");
+     LOG_INFO("Stop RTTTL playback");
+     rtttl::stop();
+@@ -275,6 +304,7 @@ void ExternalNotificationModule::stopNow()
+     pinMode(0, INPUT);
+ #endif
+ #endif
++#endif
+ }
+ 
+ ExternalNotificationModule::ExternalNotificationModule()
+@@ -307,7 +337,7 @@ ExternalNotificationModule::ExternalNotificationModule()
+     // moduleConfig.external_notification.alert_message_buzzer = true;
+ 
+     if (moduleConfig.external_notification.enabled) {
+-#if !defined(MESHTASTIC_EXCLUDE_INPUTBROKER)
++#if !defined(MESHTASTIC_EXCLUDE_INPUTBROKER) && !defined(PAGER_FAMILY_UI)
+         if (inputBroker) // put our callback in the inputObserver list
+             inputObserver.observe(inputBroker);
+ #endif
+@@ -356,12 +386,40 @@ ExternalNotificationModule::ExternalNotificationModule()
+         }
+     } else {
+         LOG_INFO("External Notification Module Disabled");
++#ifndef PAGER_FAMILY_UI
+         disable();
++#endif
+     }
+ }
+ 
+ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshPacket &mp)
+ {
++#ifdef PAGER_FAMILY_UI
++    if (isSilenced || !graphics::PagerFamilyChannel::matches(mp))
++        return ProcessMessage::CONTINUE;
++
++    const auto &channel = channels.getByIndex(mp.channel).settings;
++    if (channel.has_module_settings && channel.module_settings.is_muted)
++        return ProcessMessage::CONTINUE;
++
++    switch (graphics::PagerFamilyAlerts::getMode()) {
++    case graphics::PagerFamilyAlerts::Mode::Off:
++        break;
++    case graphics::PagerFamilyAlerts::Mode::Vibrate:
++        drv.setWaveform(0, 14);
++        drv.setWaveform(1, 0);
++        drv.go();
++        break;
++    case graphics::PagerFamilyAlerts::Mode::Sound:
++        if (audioThread && !familySoundPlaying) {
++            audioThread->beginRttl(familyRingtone, sizeof(familyRingtone) - 1);
++            familySoundPlaying = true;
++            setIntervalFromNow(0);
++        }
++        break;
++    }
++#else
++
+     // Trigger external notification if enabled and not muted; isSilenced is from temporary mute toggles
+     if (moduleConfig.external_notification.enabled && !isSilenced) {
+         if (!isFromUs(&mp)) {
+@@ -460,6 +518,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
+     } else {
+         LOG_INFO("External Notification Module Disabled or muted");
+     }
++#endif
+ 
+     return ProcessMessage::CONTINUE; // Let others look at this message also if they want
+ }
+diff --git a/src/modules/ExternalNotificationModule.h b/src/modules/ExternalNotificationModule.h
+index 8781c1ca84a1d1cf7d44f5ec9ccd5814b08852e8..59cda18c3f10cb469236940b1c3bc81890325b84 100644
+--- a/src/modules/ExternalNotificationModule.h
++++ b/src/modules/ExternalNotificationModule.h
+@@ -91,9 +91,13 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
+ 
+     bool isSilenced = false;
+ 
++#ifdef PAGER_FAMILY_UI
++    bool familySoundPlaying = false;
++#endif
++
+     virtual AdminMessageHandleResult handleAdminMessageForModule(const meshtastic_MeshPacket &mp,
+                                                                  meshtastic_AdminMessage *request,
+                                                                  meshtastic_AdminMessage *response) override;
+ };
+ 
+-extern ExternalNotificationModule *externalNotificationModule;
+\ No newline at end of file
++extern ExternalNotificationModule *externalNotificationModule;
+diff --git a/src/modules/TextMessageModule.cpp b/src/modules/TextMessageModule.cpp
+index d94701c6b8afbe33372085c616020563fb25c2ed..630c5cb459ae389c69c53eaf593c98835ef88f69 100644
+--- a/src/modules/TextMessageModule.cpp
++++ b/src/modules/TextMessageModule.cpp
+@@ -5,6 +5,10 @@
+ #include "PowerFSM.h"
+ #include "buzz.h"
+ #include "configuration.h"
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyChannel.h"
++#include "graphics/PagerFamilyUI.h"
++#endif
+ #include "graphics/Screen.h"
+ #include "graphics/SharedUIDisplay.h"
+ #include "graphics/draw/MessageRenderer.h"
+@@ -35,8 +39,14 @@ ProcessMessage TextMessageModule::handleReceived(const meshtastic_MeshPacket &mp
+             auto *display = screen ? screen->getDisplayDevice() : nullptr;
+             graphics::MessageRenderer::handleNewMessage(display, sm, mp);
+         })
+-    // Only trigger screen wake if configuration allows it
+-    if (shouldWakeOnReceivedMessage()) {
++#ifdef PAGER_FAMILY_UI
++    const bool wakeForMessage = graphics::PagerFamilyChannel::matches(mp);
++    if (wakeForMessage)
++        graphics::PagerFamilyUI::onFamilyMessage(mp);
++#else
++    const bool wakeForMessage = true;
++#endif
++    if (wakeForMessage && shouldWakeOnReceivedMessage()) {
+         powerFSM.trigger(EVENT_RECEIVED_MSG);
+     }
+ 
+@@ -59,4 +69,4 @@ bool TextMessageModule::recentlySeen(uint32_t id)
+         }
+     }
+     return false;
+-}
+\ No newline at end of file
++}
+diff --git a/variants/esp32s3/tlora-pager/platformio.ini b/variants/esp32s3/tlora-pager/platformio.ini
+index 15abfadf3845a0a80a9575c99f316f2de2ccc416..e82e64f12b9103d7efbf77ab2ea9907e83477b7d 100644
+--- a/variants/esp32s3/tlora-pager/platformio.ini
++++ b/variants/esp32s3/tlora-pager/platformio.ini
+@@ -51,6 +51,15 @@ lib_deps = ${esp32s3_base.lib_deps}
+   # TODO renovate
+   https://github.com/mverch67/RotaryEncoder/archive/da958a21389cbcd485989705df602a33e092dd88.zip
+ 
++[env:tlora-pager-family]
++extends = env:tlora-pager
++board_level = extra
++custom_meshtastic_display_name = LILYGO T-LoRa Pager (Family)
++custom_meshtastic_has_mui = false
++build_flags =
++  ${env:tlora-pager.build_flags}
++  -D PAGER_FAMILY_UI=1
++
+ [env:tlora-pager-tft]
+ board_level = extra
+ extends = env:tlora-pager
+diff --git a/src/graphics/PagerFamilyAlerts.cpp b/src/graphics/PagerFamilyAlerts.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e55709cd01e013d03ee491bd8c3777f33f07c5f8
+--- /dev/null
++++ b/src/graphics/PagerFamilyAlerts.cpp
+@@ -0,0 +1,53 @@
++#include "configuration.h"
++
++#ifdef PAGER_FAMILY_UI
++
++#include "graphics/PagerFamilyAlerts.h"
++#include "NodeDB.h"
++#include "modules/ExternalNotificationModule.h"
++
++namespace graphics::PagerFamilyAlerts
++{
++
++Mode getMode()
++{
++    const auto &settings = moduleConfig.external_notification;
++    if (!settings.enabled)
++        return Mode::Off;
++    if (settings.alert_message_vibra || settings.alert_bell_vibra)
++        return Mode::Vibrate;
++    if (settings.alert_message_buzzer || settings.alert_bell_buzzer)
++        return Mode::Sound;
++    return Mode::Off;
++}
++
++bool setMode(Mode mode)
++{
++    if (mode == getMode())
++        return true;
++
++    auto &settings = moduleConfig.external_notification;
++    const auto previous = settings;
++    const bool hadSettings = moduleConfig.has_external_notification;
++    moduleConfig.has_external_notification = true;
++    settings.enabled = mode != Mode::Off;
++    settings.alert_message_vibra = mode == Mode::Vibrate;
++    settings.alert_message_buzzer = mode == Mode::Sound;
++    settings.alert_bell_vibra = false;
++    settings.alert_bell_buzzer = false;
++    if (mode == Mode::Sound)
++        settings.use_i2s_as_buzzer = true;
++
++    if (!nodeDB || !nodeDB->saveToDisk(SEGMENT_MODULECONFIG)) {
++        settings = previous;
++        moduleConfig.has_external_notification = hadSettings;
++        return false;
++    }
++    if (externalNotificationModule)
++        externalNotificationModule->stopNow();
++    return true;
++}
++
++} // namespace graphics::PagerFamilyAlerts
++
++#endif
+diff --git a/src/graphics/PagerFamilyAlerts.h b/src/graphics/PagerFamilyAlerts.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1a1978bb3f3c7d923722bf214795d4407d5732c1
+--- /dev/null
++++ b/src/graphics/PagerFamilyAlerts.h
+@@ -0,0 +1,15 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++namespace graphics::PagerFamilyAlerts
++{
++
++enum class Mode { Off, Vibrate, Sound };
++
++Mode getMode();
++bool setMode(Mode mode);
++
++} // namespace graphics::PagerFamilyAlerts
++
++#endif
+diff --git a/src/graphics/PagerFamilyChannel.cpp b/src/graphics/PagerFamilyChannel.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..a40630aa746bf1339d0afb4aab0edee9dd1b80d5
+--- /dev/null
++++ b/src/graphics/PagerFamilyChannel.cpp
+@@ -0,0 +1,127 @@
++#include "configuration.h"
++
++#ifdef PAGER_FAMILY_UI
++
++#include "graphics/PagerFamilyChannel.h"
++#include "mesh/Channels.h"
++#include "mesh/MeshTypes.h"
++#include <algorithm>
++#include <cstring>
++
++namespace graphics::PagerFamilyChannel
++{
++namespace
++{
++
++using ChannelKey = decltype(meshtastic_ChannelSettings::psk);
++
++struct Selection {
++    int index = -1;
++    const ChannelKey *key = nullptr;
++};
++
++bool isPrivateKey(const ChannelKey &key)
++{
++    // Stock expands the one-byte public presets by changing only the last byte of defaultpsk.
++    if (key.size != 16 && key.size != 32)
++        return false;
++    if (key.size == sizeof(defaultpsk) && std::memcmp(key.bytes, defaultpsk, sizeof(defaultpsk) - 1) == 0)
++        return false;
++    return std::any_of(key.bytes, key.bytes + key.size, [](uint8_t byte) { return byte != 0; });
++}
++
++Selection resolve()
++{
++    if (owner.is_licensed)
++        return {};
++
++    int found = -1;
++    for (ChannelIndex index = 0; index < channels.getNumChannels(); ++index) {
++        const auto &channel = channels.getByIndex(index);
++        if (!channel.has_settings || channel.role == meshtastic_Channel_Role_DISABLED ||
++            std::strncmp(channel.settings.name, "Family", sizeof(channel.settings.name)) != 0)
++            continue;
++        if (found >= 0)
++            return {};
++        found = index;
++    }
++    if (found < 0)
++        return {};
++
++    const auto &channel = channels.getByIndex(found);
++    const ChannelKey *key = &channel.settings.psk;
++    // An empty secondary PSK inherits the primary key in Meshtastic.
++    if (key->size == 0 && channel.role == meshtastic_Channel_Role_SECONDARY) {
++        const auto &primary = channels.getByIndex(channels.getPrimaryIndex());
++        if (!primary.has_settings || primary.role != meshtastic_Channel_Role_PRIMARY)
++            return {};
++        key = &primary.settings.psk;
++    }
++    return isPrivateKey(*key) ? Selection{found, key} : Selection{};
++}
++
++uint32_t channelGeneration(const Selection &channel)
++{
++    static int previousIndex = -1;
++    static ChannelKey previousKey{};
++    static uint32_t generation = 0;
++
++    if (!channel.key) {
++        previousIndex = -1;
++        previousKey = {};
++        return 0;
++    }
++    const auto &key = *channel.key;
++    if (previousIndex != channel.index || previousKey.size != key.size ||
++        std::memcmp(previousKey.bytes, key.bytes, key.size) != 0) {
++        previousIndex = channel.index;
++        previousKey = key;
++        if (++generation == 0)
++            ++generation;
++    }
++    return generation;
++}
++
++bool isChannelText(const meshtastic_MeshPacket &packet)
++{
++    return packet.which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
++           packet.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP && packet.to == NODENUM_BROADCAST &&
++           !packet.pki_encrypted;
++}
++
++} // namespace
++
++int find()
++{
++    return resolve().index;
++}
++
++uint32_t fingerprint()
++{
++    return channelGeneration(resolve());
++}
++
++bool canSend()
++{
++    return config.lora.tx_enabled && config.lora.region != meshtastic_Config_LoRaConfig_RegionCode_UNSET && find() >= 0;
++}
++
++bool matches(const meshtastic_MeshPacket &packet)
++{
++    if (!isChannelText(packet) || isFromUs(&packet))
++        return false;
++    const int index = find();
++    return index >= 0 && packet.channel == static_cast<uint32_t>(index);
++}
++
++uint32_t outgoingFingerprint(const meshtastic_MeshPacket &packet)
++{
++    if (!isChannelText(packet) || !isFromUs(&packet))
++        return 0;
++    const auto channel = resolve();
++    return channel.key && packet.channel == static_cast<uint32_t>(channel.index) ? channelGeneration(channel) : 0;
++}
++
++} // namespace graphics::PagerFamilyChannel
++
++#endif
+diff --git a/src/graphics/PagerFamilyChannel.h b/src/graphics/PagerFamilyChannel.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c4efa3fc932dcbb237e7e83028d88872091dfddf
+--- /dev/null
++++ b/src/graphics/PagerFamilyChannel.h
+@@ -0,0 +1,19 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++#include "mesh/generated/meshtastic/mesh.pb.h"
++
++namespace graphics::PagerFamilyChannel
++{
++
++// The local slot of the private Family channel, or -1 if it is unavailable.
++int find();
++uint32_t fingerprint();
++bool canSend();
++bool matches(const meshtastic_MeshPacket &packet);
++uint32_t outgoingFingerprint(const meshtastic_MeshPacket &packet);
++
++} // namespace graphics::PagerFamilyChannel
++
++#endif
+diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e2bcd543a7869e0185133503d55808ad36c3158
+--- /dev/null
++++ b/src/graphics/PagerFamilyChatView.cpp
+@@ -0,0 +1,624 @@
++#include "configuration.h"
++
++#ifdef PAGER_FAMILY_UI
++
++#include "graphics/EmoteRenderer.h"
++#include "graphics/PagerFamilyChatView.h"
++#include "graphics/ScreenFonts.h"
++#include "graphics/TFTDisplay.h"
++#include <algorithm>
++#include <cstdio>
++#include <new>
++#include <string_view>
++#if defined(ARDUINO_ARCH_ESP32)
++#include <esp_heap_caps.h>
++#endif
++
++namespace graphics::PagerFamilyChatView
++{
++namespace
++{
++
++constexpr int screenWidth = 480;
++constexpr int screenHeight = 222;
++constexpr int margin = 16;
++constexpr int headerHeight = 28;
++constexpr int footerTop = 176;
++constexpr int bubbleGap = 7;
++constexpr int bubblePad = 11;
++constexpr int bubbleWidth = 353;
++constexpr int bodyStep = 19;
++constexpr int labelStep = 13;
++constexpr int bodyTop = headerHeight + 5;
++constexpr int bodyBottom = footerTop - 4;
++constexpr char16_t firstEmote = 0x100;
++
++struct Ink {
++    uint16_t rgb;
++    bool mono;
++};
++
++constexpr Ink background{COLOR565(24, 25, 22), false};
++constexpr Ink header{COLOR565(33, 34, 30), false};
++constexpr Ink line{COLOR565(77, 76, 63), true};
++constexpr Ink surface{COLOR565(44, 45, 39), false};
++constexpr Ink incoming{COLOR565(49, 54, 58), false};
++constexpr Ink incomingEdge{COLOR565(83, 96, 101), true};
++constexpr Ink outgoing{COLOR565(59, 63, 40), false};
++constexpr Ink outgoingEdge{COLOR565(109, 113, 75), true};
++constexpr Ink primary{COLOR565(241, 184, 91), true};
++constexpr Ink primaryEdge{COLOR565(255, 210, 135), true};
++constexpr Ink primaryInk{COLOR565(36, 29, 19), false};
++constexpr Ink focusedSurface{COLOR565(63, 52, 38), false};
++constexpr Ink senderInk{COLOR565(194, 216, 220), true};
++constexpr Ink notice{COLOR565(244, 196, 126), true};
++constexpr Ink caution{COLOR565(247, 163, 117), true};
++constexpr Ink foreground{COLOR565(246, 237, 215), true};
++constexpr Ink secondary{COLOR565(198, 190, 165), true};
++
++const uint8_t *const medium = FONT_MEDIUM_LOCAL;
++const uint8_t *const small = FONT_SMALL_LOCAL;
++
++uint16_t *colorBuffer()
++{
++    static uint16_t *const pixels =
++#if defined(ARDUINO_ARCH_ESP32)
++        static_cast<uint16_t *>(
++            heap_caps_malloc(screenWidth * screenHeight * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
++#else
++        new (std::nothrow) uint16_t[screenWidth * screenHeight];
++#endif
++    return pixels;
++}
++
++const uint8_t *glyphFor(const uint8_t *font, char16_t character)
++{
++    const int first = font[2];
++    if (character < first || character >= first + font[3])
++        character = '?';
++    return font + 4 + 4 * (character - first);
++}
++
++const Emote *emoteFor(char16_t character)
++{
++    const int index = character - firstEmote;
++    return index >= 0 && index < numEmotes ? &emotes[index] : nullptr;
++}
++
++int emoteHeight(const Emote &emote, const uint8_t *font)
++{
++    return std::min<int>(emote.height, font[1] - 2);
++}
++
++int emoteWidth(const Emote &emote, const uint8_t *font)
++{
++    return emote.width * emoteHeight(emote, font) / emote.height;
++}
++
++class Canvas
++{
++  public:
++    Canvas(OLEDDisplay *display, uint16_t *pixels, int x, int y) : display(display), pixels(pixels), x(x), y(y) {}
++
++    void clip(int top, int bottom)
++    {
++        clipTop = top;
++        clipBottom = bottom;
++    }
++
++    void fill(int left, int top, int width, int height, Ink ink)
++    {
++        const int right = std::min(left + width, screenWidth);
++        const int bottom = std::min(top + height, clipBottom);
++        left = std::max(left, 0);
++        top = std::max(top, clipTop);
++        if (left >= right || top >= bottom)
++            return;
++        if (pixels) {
++            for (int row = top; row < bottom; ++row) {
++                auto *start = pixels + row * screenWidth + left;
++                std::fill_n(start, right - left, ink.rgb);
++            }
++        } else {
++            display->setColor(ink.mono ? WHITE : BLACK);
++            display->fillRect(x + left, y + top, right - left, bottom - top);
++        }
++    }
++
++    void rounded(int left, int top, int width, int height, int radius, Ink ink)
++    {
++        fill(left, top + radius, width, height - 2 * radius, ink);
++        for (int row = 0; row < radius; ++row) {
++            const int dy = radius - row - 1;
++            int inset = 0;
++            while ((radius - inset) * (radius - inset) + dy * dy > radius * radius)
++                ++inset;
++            fill(left + inset, top + row, width - 2 * inset, 1, ink);
++            fill(left + inset, top + height - row - 1, width - 2 * inset, 1, ink);
++        }
++    }
++
++    void text(int left, int top, std::u16string_view text, const uint8_t *font, Ink ink)
++    {
++        const int rasterHeight = (font[1] + 7) / 8;
++        const uint8_t *bitmap = font + 4 + 4 * font[3];
++        if (!pixels)
++            display->setColor(ink.mono ? WHITE : BLACK);
++        for (const char16_t character : text) {
++            if (const auto *emote = emoteFor(character)) {
++                const int width = emoteWidth(*emote, font);
++                const int height = emoteHeight(*emote, font);
++                drawEmote(left, top + (font[1] - height) / 2, width, height, *emote, ink);
++                left += width + 1;
++                continue;
++            }
++            const uint8_t *glyph = glyphFor(font, character);
++            const int offset = (glyph[0] << 8) | glyph[1];
++            if (offset != 0xffff) {
++                for (int i = 0; i < glyph[2]; ++i) {
++                    const int px = left + i / rasterHeight;
++                    if (px < 0 || px >= screenWidth)
++                        continue;
++                    const int firstRow = top + (i % rasterHeight) * 8;
++                    const uint8_t bits = bitmap[offset + i];
++                    for (int bit = 0; bit < 8; ++bit) {
++                        if (bits & (1U << bit))
++                            pixel(px, firstRow + bit, ink);
++                    }
++                }
++            }
++            left += glyph[3];
++        }
++    }
++
++  private:
++    void pixel(int px, int py, Ink ink)
++    {
++        if (px < 0 || px >= screenWidth || py < clipTop || py >= clipBottom)
++            return;
++        if (pixels)
++            pixels[py * screenWidth + px] = ink.rgb;
++        else
++            display->setPixel(x + px, y + py);
++    }
++
++    void drawEmote(int left, int top, int width, int height, const Emote &emote, Ink ink)
++    {
++        const int stride = (emote.width + 7) / 8;
++        for (int row = 0; row < height; ++row) {
++            const int sourceRow = row * emote.height / height;
++            const auto *source = emote.bitmap + sourceRow * stride;
++            for (int col = 0; col < width; ++col) {
++                const int sourceCol = col * emote.width / width;
++                if (source[sourceCol / 8] & (1U << (sourceCol % 8)))
++                    pixel(left + col, top + row, ink);
++            }
++        }
++    }
++
++    OLEDDisplay *display;
++    uint16_t *pixels;
++    int x;
++    int y;
++    int clipTop = 0;
++    int clipBottom = screenHeight;
++};
++
++int glyphWidth(const uint8_t *font, char16_t character)
++{
++    if (const auto *emote = emoteFor(character))
++        return emoteWidth(*emote, font) + 1;
++    return glyphFor(font, character)[3];
++}
++
++int textWidth(const uint8_t *font, std::u16string_view text)
++{
++    int width = 0;
++    for (const char16_t character : text)
++        width += glyphWidth(font, character);
++    return width;
++}
++
++std::u16string displayText(std::string_view source)
++{
++    // Latin-1 maps directly to the stock font; the remaining values index its separate emote table.
++    std::u16string result;
++    result.reserve(source.size());
++    for (size_t i = 0; i < source.size(); ++i) {
++        const auto first = static_cast<unsigned char>(source[i]);
++        if (first < 0x80) {
++            if (first == '\n' || (first >= ' ' && first != 0x7f))
++                result.push_back(first);
++            else if (first == '\t')
++                result.push_back(' ');
++            continue;
++        }
++        size_t emoteLength = 0;
++        if (const auto *emote = EmoteRenderer::findEmoteAt(source.data(), source.size(), i, emoteLength)) {
++            result.push_back(static_cast<char16_t>(firstEmote + (emote - emotes)));
++            i += emoteLength - 1;
++            continue;
++        }
++
++        int length = 1;
++        if (first >= 0xc2 && first <= 0xf4)
++            length = EmoteRenderer::utf8CharLen(first);
++        uint32_t code = first & (0xff >> (length + 1));
++        int read = 1;
++        for (; read < length && i + read < source.size(); ++read) {
++            const auto byte = static_cast<unsigned char>(source[i + read]);
++            if ((byte & 0xc0) != 0x80)
++                break;
++            code = (code << 6) | (byte & 0x3f);
++        }
++        if (length == 2 && read == 2 && code >= 0xa0 && code <= 0xff)
++            result.push_back(static_cast<char16_t>(code));
++        else if (read == length && (code == 0x2018 || code == 0x2019))
++            result.push_back('\'');
++        else if (read == length && (code == 0x2013 || code == 0x2014))
++            result.push_back('-');
++        else if (read == length && (code == 0x201c || code == 0x201d))
++            result.push_back('"');
++        else if (read == length && code == 0x2026)
++            result += u"...";
++        else if (read < length || (code != 0x200d && code != 0xfe0e && code != 0xfe0f && !(code >= 0x1f3fb && code <= 0x1f3ff)))
++            result.push_back('?');
++        i += read - 1;
++    }
++    return result;
++}
++
++std::u16string fit(std::u16string text, const uint8_t *font, int width)
++{
++    const auto newline = text.find('\n');
++    if (newline != std::u16string::npos)
++        text.replace(newline, text.size() - newline, u"...");
++    int used = textWidth(font, text);
++    if (used <= width)
++        return text;
++    const int ellipsis = textWidth(font, u"...");
++    while (!text.empty() && used + ellipsis > width) {
++        used -= glyphWidth(font, text.back());
++        text.pop_back();
++    }
++    return text + u"...";
++}
++
++std::vector<std::u16string_view> wrap(std::u16string_view text, const uint8_t *font, int width)
++{
++    std::vector<std::u16string_view> rows;
++    size_t first = 0;
++    while (first < text.size()) {
++        size_t end = first;
++        size_t lastSpace = std::u16string_view::npos;
++        int used = 0;
++        while (end < text.size() && text[end] != '\n') {
++            const int advance = glyphWidth(font, text[end]);
++            if (end > first && used + advance > width)
++                break;
++            if (text[end] == ' ')
++                lastSpace = end;
++            used += advance;
++            ++end;
++        }
++        if (end < text.size() && text[end] != '\n' && text[end] != ' ' && lastSpace != std::u16string_view::npos &&
++            lastSpace > first)
++            end = lastSpace;
++        rows.push_back(text.substr(first, end - first));
++        first = end;
++        while (first < text.size() && text[first] == ' ')
++            ++first;
++        if (first < text.size() && text[first] == '\n')
++            ++first;
++    }
++    return rows;
++}
++
++void center(Canvas &canvas, int left, int top, int width, std::u16string_view label, const uint8_t *font, Ink ink)
++{
++    canvas.text(left + (width - textWidth(font, label)) / 2, top, label, font, ink);
++}
++
++void button(Canvas &canvas, int left, int top, int width, int height, std::u16string_view label, bool selected)
++{
++    canvas.rounded(left, top, width, height, 6, selected ? primaryEdge : line);
++    canvas.rounded(left + 1, top + 1, width - 2, height - 2, 5, selected ? primary : surface);
++    center(canvas, left, top + (height - medium[1]) / 2, width, label, medium, selected ? primaryInk : foreground);
++}
++
++void titleBar(Canvas &canvas, std::u16string_view title)
++{
++    canvas.fill(0, 0, screenWidth, headerHeight, header);
++    canvas.fill(margin, headerHeight - 1, screenWidth - 2 * margin, 1, line);
++    canvas.text(margin, (headerHeight - medium[1]) / 2, title, medium, foreground);
++}
++
++void paintBattery(Canvas &canvas, int percent, bool charging)
++{
++    if (percent < 0)
++        return;
++    percent = std::min(percent, 100);
++    const Ink ink = charging ? primary : percent <= 15 ? caution : secondary;
++    constexpr int width = 29;
++    constexpr int height = 12;
++    constexpr int left = screenWidth - margin - width - 2;
++    constexpr int top = (headerHeight - height) / 2;
++    char label[16];
++    std::snprintf(label, sizeof(label), charging ? "Charging %d%%" : "%d%%", percent);
++    const auto text = displayText(label);
++    canvas.text(left - 8 - textWidth(small, text), (headerHeight - small[1]) / 2, text, small, ink);
++    canvas.rounded(left, top, width, height, 2, ink);
++    canvas.fill(left + width, top + 4, 2, 4, ink);
++    canvas.fill(left + 1, top + 1, width - 2, height - 2, header);
++    canvas.fill(left + 3, top + 3, ((width - 6) * percent + 50) / 100, height - 6, ink);
++}
++
++void footer(Canvas &canvas, std::u16string_view hint, Ink ink = secondary)
++{
++    canvas.fill(0, footerTop, screenWidth, screenHeight - footerTop, header);
++    canvas.fill(margin, footerTop, screenWidth - 2 * margin, 1, line);
++    canvas.text(margin, footerTop + 16, hint, small, ink);
++}
++
++struct Bubble {
++    std::u16string text;
++    std::u16string sender;
++    std::u16string_view status;
++    int width = 0;
++    int height = 0;
++};
++
++std::u16string_view deliveryText(Delivery delivery)
++{
++    switch (delivery) {
++    case Delivery::Pending:
++        return u"Waiting for relay";
++    case Delivery::Relayed:
++        return u"Relayed on the mesh";
++    case Delivery::Unconfirmed:
++        return u"Relay unconfirmed";
++    default:
++        return {};
++    }
++}
++
++Bubble measureBubble(ChatMessage &message)
++{
++    Bubble bubble{displayText(message.text), {}, deliveryText(message.delivery)};
++    if (!message.outgoing && !message.sender.empty())
++        bubble.sender = fit(displayText(message.sender), small, bubbleWidth - 2 * bubblePad);
++    const auto rows = wrap(bubble.text, medium, bubbleWidth - 2 * bubblePad);
++    int width = std::max(textWidth(small, bubble.sender), textWidth(small, bubble.status));
++    for (const auto row : rows)
++        width = std::max(width, textWidth(medium, row));
++    bubble.width = std::max(64, width + 2 * bubblePad);
++    bubble.height = 13 + std::max<int>(1, rows.size()) * bodyStep;
++    if (!bubble.sender.empty())
++        bubble.height += labelStep + 1;
++    if (!bubble.status.empty())
++        bubble.height += labelStep;
++    message.heightPx = bubble.height + bubbleGap;
++    return bubble;
++}
++
++void paintBubble(Canvas &canvas, const ChatMessage &message, const Bubble &bubble, int top)
++{
++    const int left = message.outgoing ? screenWidth - margin - 7 - bubble.width : margin;
++    canvas.rounded(left, top, bubble.width, bubble.height, 8, message.outgoing ? outgoingEdge : incomingEdge);
++    canvas.rounded(left + 1, top + 1, bubble.width - 2, bubble.height - 2, 7, message.outgoing ? outgoing : incoming);
++    int textTop = top + 5;
++    if (!bubble.sender.empty()) {
++        canvas.text(left + bubblePad, textTop, bubble.sender, small, senderInk);
++        textTop += labelStep + 1;
++    }
++    for (const auto row : wrap(bubble.text, medium, bubbleWidth - 2 * bubblePad)) {
++        canvas.text(left + bubblePad, textTop, row, medium, foreground);
++        textTop += bodyStep;
++    }
++    if (!bubble.status.empty()) {
++        const Ink ink = message.delivery == Delivery::Relayed ? primary
++                        : message.delivery == Delivery::Unconfirmed ? caution
++                                                                   : secondary;
++        canvas.text(left + bubblePad, textTop, bubble.status, small, ink);
++    }
++}
++
++int paintChat(Canvas &canvas, const Frame &frame)
++{
++    titleBar(canvas, u"Family");
++    paintBattery(canvas, frame.batteryPercent, frame.charging);
++    if (frame.messages.empty())
++        center(canvas, 0, (bodyTop + bodyBottom - medium[1]) / 2, screenWidth, u"No messages yet", medium, secondary);
++    std::vector<Bubble> bubbles;
++    bubbles.reserve(frame.messages.size());
++    int height = 0;
++    for (auto &message : frame.messages) {
++        bubbles.push_back(measureBubble(message));
++        height += message.heightPx;
++    }
++    const int viewport = bodyBottom - bodyTop;
++    const int maxScroll = std::max(0, height - viewport);
++    const int offset = frame.followLatest ? maxScroll : std::clamp(frame.scrollY, 0, maxScroll);
++    int top = bodyTop - offset;
++    canvas.clip(bodyTop, bodyBottom);
++    for (size_t i = 0; i < bubbles.size() && top < bodyBottom; ++i) {
++        const auto &message = frame.messages[i];
++        if (top + bubbles[i].height > bodyTop)
++            paintBubble(canvas, message, bubbles[i], top);
++        top += message.heightPx;
++    }
++    canvas.clip(0, screenHeight);
++    if (maxScroll) {
++        const int thumbHeight = std::max(17, viewport * viewport / height);
++        const int thumbTop = bodyTop + offset * (viewport - thumbHeight) / maxScroll;
++        canvas.fill(screenWidth - 8, bodyTop, 2, viewport, surface);
++        canvas.fill(screenWidth - 8, thumbTop, 2, thumbHeight, frame.unread ? notice : incomingEdge);
++    }
++    footer(canvas, frame.unread ? u"New message below" : maxScroll ? u"Turn wheel to scroll" : u"Press wheel to reply",
++           frame.unread ? notice : secondary);
++    button(canvas, 347, footerTop + 7, 117, 33, u"Reply", true);
++    return maxScroll;
++}
++
++void paintSetup(Canvas &canvas)
++{
++    titleBar(canvas, u"Set up Family");
++    canvas.text(margin, 54, u"Connect to this Pager in the Meshtastic app.", medium, foreground);
++    canvas.text(margin, 84, u"Add an encrypted channel named Family with a shared key.", small, secondary);
++}
++
++void menuRow(Canvas &canvas, int row, std::u16string_view label, bool selected, bool current = false)
++{
++    constexpr int width = screenWidth - 2 * margin;
++    const int top = bodyTop + row * 34;
++    canvas.rounded(margin, top, width, 30, 6, selected ? primary : line);
++    canvas.rounded(margin + 1, top + 1, width - 2, 28, 5, selected ? focusedSurface : surface);
++    if (selected)
++        canvas.fill(margin + 5, top + 7, 2, 16, primary);
++    const auto ink = selected ? primaryEdge : foreground;
++    canvas.text(margin + 12, top + 5, label, medium, ink);
++    if (current) {
++        constexpr std::u16string_view status = u"Current";
++        const int right = screenWidth - margin - 14;
++        const int left = right - textWidth(small, status);
++        canvas.rounded(left - 12, top + 12, 6, 6, 2, primary);
++        canvas.text(left, top + 9, status, small, primary);
++    }
++}
++
++void paintReply(Canvas &canvas, const Frame &frame)
++{
++    titleBar(canvas, u"Reply");
++    menuRow(canvas, 0, u"Quick reply", frame.selected == 0);
++    menuRow(canvas, 1, u"Write a message", frame.selected == 1);
++    menuRow(canvas, 2, u"Notifications", frame.selected == 2);
++    footer(canvas, u"Turn wheel to choose   /   Press to open   /   Backspace to chat");
++}
++
++void paintQuick(Canvas &canvas, const Frame &frame)
++{
++    titleBar(canvas, u"Quick reply");
++    if (frame.presets.empty()) {
++        canvas.text(margin, 54, u"No quick replies yet", medium, foreground);
++        canvas.text(margin, 84, u"Add canned messages in the Meshtastic app.", small, secondary);
++    } else {
++        constexpr int pageSize = 4;
++        const int count = static_cast<int>(frame.presets.size());
++        const int first = std::clamp(frame.selected - 1, 0, std::max(0, count - pageSize));
++        for (int i = first; i < count && i < first + pageSize; ++i) {
++            menuRow(canvas, i - first, fit(displayText(frame.presets[i]), medium, screenWidth - 2 * margin - 24),
++                    i == frame.selected);
++        }
++    }
++    footer(canvas, u"Turn wheel to choose   /   Press to preview   /   Backspace to go back");
++}
++
++void paintCompose(Canvas &canvas, const Frame &frame)
++{
++    titleBar(canvas, u"Write a message");
++    canvas.rounded(margin, bodyTop, screenWidth - 2 * margin, bodyBottom - bodyTop, 7, outgoingEdge);
++    canvas.rounded(margin + 1, bodyTop + 1, screenWidth - 2 * margin - 2, bodyBottom - bodyTop - 2, 6, surface);
++    if (frame.draft.empty()) {
++        canvas.text(28, 43, u"Type your message...", medium, secondary);
++    } else {
++        const auto text = displayText(frame.draft);
++        const auto rows = wrap(text, medium, screenWidth - 2 * margin - 28);
++        const size_t first = rows.size() > 5 ? rows.size() - 5 : 0;
++        int top = 43;
++        for (size_t i = first; i < rows.size(); ++i, top += bodyStep) {
++            canvas.text(28, top, rows[i], medium, foreground);
++            if (i + 1 == rows.size())
++                canvas.fill(28 + textWidth(medium, rows[i]) + 1, top + 4, 2, 12, primary);
++        }
++    }
++    char count[24];
++    std::snprintf(count, sizeof(count), "%u / %u", static_cast<unsigned>(frame.draft.size()),
++                  static_cast<unsigned>(MAX_TEXT_LENGTH));
++    const auto countText = displayText(count);
++    canvas.text(screenWidth - 29 - textWidth(small, countText), 150, countText, small, secondary);
++    footer(canvas, u"Enter to review   /   Backspace to delete or go back");
++}
++
++void paintConfirm(Canvas &canvas, const Frame &frame)
++{
++    titleBar(canvas, u"Send to Family?");
++    canvas.rounded(margin, bodyTop, screenWidth - 2 * margin, bodyBottom - bodyTop, 7, outgoingEdge);
++    canvas.rounded(margin + 1, bodyTop + 1, screenWidth - 2 * margin - 2, bodyBottom - bodyTop - 2, 6, outgoing);
++    constexpr int textTop = bodyTop + 9;
++    constexpr int textWidth = screenWidth - 2 * margin - 24;
++    constexpr int textHeight = bodyBottom - textTop - 8;
++    const uint8_t *font = medium;
++    const auto text = displayText(frame.draft);
++    auto rows = wrap(text, font, textWidth);
++    if (rows.size() > static_cast<size_t>(textHeight / font[1])) {
++        font = small;
++        rows = wrap(text, font, textWidth);
++    }
++    const auto previewLines = static_cast<size_t>(textHeight / font[1]);
++    const size_t count = std::min(rows.size(), previewLines);
++    for (size_t i = 0; i < count; ++i) {
++        const int top = textTop + static_cast<int>(i) * font[1];
++        if (i + 1 == count && rows.size() > count)
++            canvas.text(28, top, fit(std::u16string(rows[i]) + u"...", font, textWidth), font, foreground);
++        else
++            canvas.text(28, top, rows[i], font, foreground);
++    }
++    footer(canvas, frame.sendFailed ? u"Could not send. Try again." : u"Turn wheel to choose / Press",
++           frame.sendFailed ? notice : secondary);
++    button(canvas, 236, footerTop + 7, 106, 33, u"Go back", frame.selected == 0);
++    button(canvas, 353, footerTop + 7, 111, 33, u"Send", frame.selected == 1);
++}
++
++void paintNotifications(Canvas &canvas, const Frame &frame)
++{
++    titleBar(canvas, u"Notifications");
++    menuRow(canvas, 0, u"Off", frame.selected == 0, frame.alertMode == 0);
++    menuRow(canvas, 1, u"Vibrate", frame.selected == 1, frame.alertMode == 1);
++    menuRow(canvas, 2, u"Sound", frame.selected == 2, frame.alertMode == 2);
++    footer(canvas, frame.settingsFailed ? u"Could not save. Try again."
++                                        : u"Turn wheel to choose   /   Press to save   /   Backspace to go back",
++           frame.settingsFailed ? notice : secondary);
++}
++
++} // namespace
++
++int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
++{
++    const bool fullScreen = x == 0 && y == 0 && display->getWidth() == screenWidth && display->getHeight() == screenHeight;
++    auto *pixels = fullScreen && !frame.showStockOverlay ? colorBuffer() : nullptr;
++    Canvas canvas(display, pixels, x, y);
++    canvas.fill(0, 0, screenWidth, screenHeight, background);
++    int maxScroll = 0;
++    switch (frame.page) {
++    case Page::Setup:
++        paintSetup(canvas);
++        break;
++    case Page::Chat:
++        maxScroll = paintChat(canvas, frame);
++        break;
++    case Page::Reply:
++        paintReply(canvas, frame);
++        break;
++    case Page::Quick:
++        paintQuick(canvas, frame);
++        break;
++    case Page::Compose:
++        paintCompose(canvas, frame);
++        break;
++    case Page::Confirm:
++        paintConfirm(canvas, frame);
++        break;
++    case Page::Notifications:
++        paintNotifications(canvas, frame);
++        break;
++    }
++    if (pixels)
++        static_cast<TFTDisplay *>(display)->setFamilyFrame(pixels);
++    else
++        display->setColor(WHITE);
++    return maxScroll;
++}
++
++} // namespace graphics::PagerFamilyChatView
++
++#endif
+diff --git a/src/graphics/PagerFamilyChatView.h b/src/graphics/PagerFamilyChatView.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..927ac210a9627214366b293bb73c5095c3f634ba
+--- /dev/null
++++ b/src/graphics/PagerFamilyChatView.h
+@@ -0,0 +1,51 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++#include <OLEDDisplay.h>
++#include <cstddef>
++#include <cstdint>
++#include <deque>
++#include <string>
++#include <vector>
++
++namespace graphics::PagerFamilyChatView
++{
++
++constexpr size_t MAX_TEXT_LENGTH = 200;
++
++enum class Page { Setup, Chat, Reply, Quick, Compose, Confirm, Notifications };
++enum class Delivery { None, Pending, Relayed, Unconfirmed };
++
++struct ChatMessage {
++    std::string text;
++    std::string sender;
++    bool outgoing = false;
++    Delivery delivery = Delivery::None;
++    int heightPx = 0;
++    uint32_t packetId = 0;
++};
++
++struct Frame {
++    Page page;
++    std::deque<ChatMessage> &messages;
++    const std::vector<std::string> &presets;
++    const std::string &draft;
++    int selected;
++    int scrollY;
++    bool followLatest;
++    bool unread;
++    bool sendFailed;
++    bool showStockOverlay;
++    int alertMode;
++    bool settingsFailed;
++    int batteryPercent = -1;
++    bool charging = false;
++};
++
++// Chat layout records each measured bubble's height including its gap and returns the maximum scroll offset.
++int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame);
++
++} // namespace graphics::PagerFamilyChatView
++
++#endif
+diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ca767653c0e60ef378860383b98d7d9839b5f13
+--- /dev/null
++++ b/src/graphics/PagerFamilyUI.cpp
+@@ -0,0 +1,506 @@
++#include "configuration.h"
++
++#ifdef PAGER_FAMILY_UI
++
++#include "graphics/PagerFamilyUI.h"
++#include "NodeDB.h"
++#include "PowerStatus.h"
++#include "Throttle.h"
++#include "graphics/PagerFamilyAlerts.h"
++#include "graphics/PagerFamilyChannel.h"
++#include "graphics/PagerFamilyChatView.h"
++#include "graphics/Screen.h"
++#include "main.h"
++#include "modules/CannedMessageModule.h"
++#include <algorithm>
++#include <cstring>
++#include <utility>
++
++namespace graphics::PagerFamilyUI
++{
++namespace
++{
++
++using PagerFamilyChatView::ChatMessage;
++using PagerFamilyChatView::Delivery;
++using PagerFamilyChatView::MAX_TEXT_LENGTH;
++using PagerFamilyChatView::Page;
++using PagerFamilyAlerts::Mode;
++
++constexpr size_t HISTORY_LIMIT = 40;
++constexpr size_t QUEUED_SCROLL_LIMIT = 16;
++constexpr int SCROLL_STEP_PX = 26;
++constexpr uint32_t RELAY_TIMEOUT_MS = 60000;
++
++enum class Action { Other, Previous, Next, Select, Back, Cancel, Character };
++
++struct View {
++    Page page = Page::Chat;
++    Page composeBack = Page::Reply;
++    Page reviewBack = Page::Compose;
++    int replyIndex = 0;
++    int presetIndex = 0;
++    int alertIndex = 0;
++    int scrollY = 0;
++    int maxScrollY = 0;
++    bool followLatest = true;
++    bool layoutPending = false;
++    bool unread = false;
++    bool confirmShown = false;
++    bool sendSelected = false;
++    bool sendFailed = false;
++    bool settingsFailed = false;
++    std::string draft;
++    std::vector<int> queuedScrollSteps;
++};
++
++struct PendingSend {
++    uint32_t packetId = 0;
++    uint32_t startedMs = 0;
++};
++
++View view;
++std::deque<PendingSend> pendingSends;
++std::deque<ChatMessage> messages;
++int familyChannel = -1;
++uint32_t familyFingerprint = 0;
++
++bool syncChannel()
++{
++    const int selected = PagerFamilyChannel::find();
++    const uint32_t fingerprint = selected >= 0 ? PagerFamilyChannel::fingerprint() : 0;
++    if (familyChannel == selected && familyFingerprint == fingerprint)
++        return false;
++
++    familyChannel = selected;
++    familyFingerprint = fingerprint;
++    messages.clear();
++    pendingSends.clear();
++    view = {};
++    return true;
++}
++
++bool channelAvailable()
++{
++    return familyChannel >= 0 && familyFingerprint != 0;
++}
++
++std::string senderName(uint32_t sender)
++{
++    const auto *node = nodeDB ? nodeDB->getMeshNode(sender) : nullptr;
++    if (node && node->has_user) {
++        if (node->user.long_name[0])
++            return node->user.long_name;
++        if (node->user.short_name[0])
++            return node->user.short_name;
++    }
++    return "Family member";
++}
++
++std::string forDisplay(const char *text, size_t length)
++{
++    std::string result;
++    result.reserve(length);
++    for (size_t i = 0; i < length; ++i) {
++        const auto byte = static_cast<unsigned char>(text[i]);
++        if (byte == '\n' || (byte >= ' ' && byte != 0x7f))
++            result.push_back(text[i]);
++        else if (byte == '\t')
++            result.push_back(' ');
++    }
++    return result;
++}
++
++bool hasText(const std::string &text)
++{
++    return text.find_first_not_of(" \t\r\n") != std::string::npos;
++}
++
++void removePendingSend(uint32_t packetId)
++{
++    const auto entry = std::find_if(pendingSends.begin(), pendingSends.end(), [packetId](const PendingSend &pending) {
++        return pending.packetId == packetId;
++    });
++    if (entry != pendingSends.end())
++        pendingSends.erase(entry);
++}
++
++void appendMessage(ChatMessage message)
++{
++    if (messages.size() == HISTORY_LIMIT) {
++        // Hold the same scroll position relative to the surviving bubbles.
++        const auto &oldest = messages.front();
++        view.scrollY = std::max(0, view.scrollY - oldest.heightPx);
++        view.maxScrollY = std::max(0, view.maxScrollY - oldest.heightPx);
++        if (oldest.outgoing)
++            removePendingSend(oldest.packetId);
++        messages.pop_front();
++    }
++    if (!message.outgoing && !view.followLatest)
++        view.unread = true;
++    messages.push_back(std::move(message));
++    view.layoutPending = true;
++}
++
++bool updateDelivery(uint32_t packetId, Delivery delivery)
++{
++    const auto message = std::find_if(messages.rbegin(), messages.rend(), [packetId](const ChatMessage &entry) {
++        return entry.outgoing && entry.packetId == packetId;
++    });
++    if (message == messages.rend() || message->delivery == Delivery::Relayed || message->delivery == delivery)
++        return false;
++    message->delivery = delivery;
++    return true;
++}
++
++void expirePendingSends()
++{
++    while (!pendingSends.empty() && !Throttle::isWithinTimespanMs(pendingSends.front().startedMs, RELAY_TIMEOUT_MS)) {
++        updateDelivery(pendingSends.front().packetId, Delivery::Unconfirmed);
++        pendingSends.pop_front();
++    }
++}
++
++std::vector<std::string> loadPresets()
++{
++    std::vector<std::string> presets;
++    if (!cannedMessageModule)
++        return presets;
++
++    const char *entry = cannedMessageModule->getFamilyPresets();
++    while (*entry) {
++        const size_t length = strcspn(entry, "|");
++        if (length && length <= MAX_TEXT_LENGTH && hasText(forDisplay(entry, length)))
++            presets.emplace_back(entry, length);
++        entry += length;
++        if (*entry == '|')
++            ++entry;
++    }
++    return presets;
++}
++
++Action classify(const InputEvent &event)
++{
++    // The stock power button also emits SELECT before it reaches the shutdown hold.
++    if (event.source && std::strcmp(event.source, "UserButton") == 0)
++        return Action::Other;
++
++    switch (event.inputEvent) {
++    case INPUT_BROKER_UP:
++    case INPUT_BROKER_LEFT:
++    case INPUT_BROKER_ALT_PRESS:
++        return Action::Previous;
++    case INPUT_BROKER_DOWN:
++    case INPUT_BROKER_RIGHT:
++    case INPUT_BROKER_USER_PRESS:
++        return Action::Next;
++    case INPUT_BROKER_SELECT:
++        return Action::Select;
++    case INPUT_BROKER_BACK:
++        return Action::Back;
++    case INPUT_BROKER_CANCEL:
++        return Action::Cancel;
++    case INPUT_BROKER_ANYKEY:
++        if (event.kbchar >= ' ' && event.kbchar <= '~')
++            return Action::Character;
++        break;
++    default:
++        break;
++    }
++    return Action::Other;
++}
++
++int direction(Action action)
++{
++    if (action == Action::Previous)
++        return -1;
++    if (action == Action::Next)
++        return 1;
++    return 0;
++}
++
++void openCompose(Page back)
++{
++    view.composeBack = back;
++    view.page = Page::Compose;
++    view.draft.clear();
++}
++
++void reviewDraft()
++{
++    if (hasText(view.draft)) {
++        view.reviewBack = view.page;
++        view.page = Page::Confirm;
++        view.confirmShown = false;
++        view.sendSelected = false;
++        view.sendFailed = false;
++    }
++}
++
++void sendDraft()
++{
++    uint32_t id = 0;
++    if (cannedMessageModule && PagerFamilyChannel::canSend())
++        id = cannedMessageModule->sendFamilyText(NODENUM_BROADCAST, static_cast<ChannelIndex>(familyChannel),
++                                                 view.draft.c_str());
++    if (id == 0) {
++        view.sendFailed = true;
++        return;
++    }
++
++    appendMessage({forDisplay(view.draft.data(), view.draft.size()), "", true, Delivery::Pending, 0, id});
++    pendingSends.push_back({id, millis()});
++    resetToHome();
++}
++
++void scrollChat(int step)
++{
++    const int position = view.followLatest ? view.maxScrollY : view.scrollY;
++    view.scrollY = std::clamp(position + step * SCROLL_STEP_PX, 0, view.maxScrollY);
++    view.followLatest = view.scrollY == view.maxScrollY;
++    if (view.followLatest)
++        view.unread = false;
++}
++
++void handleChat(Action action, unsigned char character)
++{
++    if (const int step = direction(action)) {
++        if (!view.layoutPending)
++            scrollChat(step);
++        else if (view.queuedScrollSteps.size() < QUEUED_SCROLL_LIMIT)
++            view.queuedScrollSteps.push_back(step);
++    } else if (action == Action::Select) {
++        view.replyIndex = 0;
++        view.page = Page::Reply;
++    } else if (action == Action::Character && character != ' ') {
++        openCompose(Page::Chat);
++        view.draft.push_back(static_cast<char>(character));
++    }
++}
++
++void handleReply(Action action)
++{
++    if (const int step = direction(action)) {
++        view.replyIndex = std::clamp(view.replyIndex + step, 0, 2);
++    } else if (action == Action::Back || action == Action::Cancel) {
++        view.page = Page::Chat;
++    } else if (action == Action::Select) {
++        if (view.replyIndex == 0) {
++            view.presetIndex = 0;
++            view.page = Page::Quick;
++        } else if (view.replyIndex == 1) {
++            openCompose(Page::Reply);
++        } else {
++            view.alertIndex = static_cast<int>(PagerFamilyAlerts::getMode());
++            view.settingsFailed = false;
++            view.page = Page::Notifications;
++        }
++    }
++}
++
++void handleNotifications(Action action)
++{
++    if (const int step = direction(action)) {
++        view.alertIndex = std::clamp(view.alertIndex + step, 0, 2);
++        view.settingsFailed = false;
++    } else if (action == Action::Back || action == Action::Cancel) {
++        view.page = Page::Reply;
++    } else if (action == Action::Select) {
++        const auto mode = static_cast<Mode>(view.alertIndex);
++        if (mode == PagerFamilyAlerts::getMode() || PagerFamilyAlerts::setMode(mode))
++            view.page = Page::Reply;
++        else
++            view.settingsFailed = true;
++    }
++}
++
++void handlePresets(Action action)
++{
++    if (action == Action::Back || action == Action::Cancel) {
++        view.page = Page::Reply;
++        return;
++    }
++
++    const auto presets = loadPresets();
++    if (presets.empty())
++        return;
++
++    view.presetIndex = std::clamp(view.presetIndex + direction(action), 0, static_cast<int>(presets.size()) - 1);
++    if (action == Action::Select) {
++        view.draft = presets[view.presetIndex];
++        reviewDraft();
++    }
++}
++
++void handleCompose(Action action, unsigned char character)
++{
++    switch (action) {
++    case Action::Character:
++        if (view.draft.size() < MAX_TEXT_LENGTH)
++            view.draft.push_back(static_cast<char>(character));
++        break;
++    case Action::Back:
++        if (view.draft.empty())
++            view.page = view.composeBack;
++        else
++            view.draft.pop_back();
++        break;
++    case Action::Cancel:
++        view.draft.clear();
++        view.page = view.composeBack;
++        break;
++    case Action::Select:
++        reviewDraft();
++        break;
++    default:
++        break;
++    }
++}
++
++void handleConfirm(Action action)
++{
++    if (const int step = direction(action))
++        view.sendSelected = view.confirmShown && step > 0;
++    else if (action == Action::Back || action == Action::Cancel)
++        view.page = view.reviewBack;
++    else if (action == Action::Select) {
++        if (view.sendSelected)
++            sendDraft();
++        else
++            view.page = view.reviewBack;
++    }
++}
++
++int activeSelection()
++{
++    switch (view.page) {
++    case Page::Reply:
++        return view.replyIndex;
++    case Page::Quick:
++        return view.presetIndex;
++    case Page::Confirm:
++        return view.sendSelected ? 1 : 0;
++    case Page::Notifications:
++        return view.alertIndex;
++    default:
++        return 0;
++    }
++}
++
++} // namespace
++
++void onFamilyMessage(const meshtastic_MeshPacket &packet)
++{
++    syncChannel();
++    if (!nodeDB || packet.from == 0 || packet.from == nodeDB->getNodeNum() || !PagerFamilyChannel::matches(packet))
++        return;
++
++    auto text = forDisplay(reinterpret_cast<const char *>(packet.decoded.payload.bytes), packet.decoded.payload.size);
++    if (!hasText(text))
++        return;
++    appendMessage({std::move(text), senderName(packet.from), false, Delivery::None, 0, packet.id});
++    if (screen)
++        screen->runNow();
++}
++
++void onDelivery(uint32_t packetId, bool relayed)
++{
++    syncChannel();
++    if (packetId != 0 && updateDelivery(packetId, relayed ? Delivery::Relayed : Delivery::Unconfirmed)) {
++        removePendingSend(packetId);
++        if (screen)
++            screen->runNow();
++    }
++}
++
++void resetToHome()
++{
++    const int maxScrollY = view.maxScrollY;
++    const bool layoutPending = view.layoutPending;
++    view = {};
++    view.scrollY = maxScrollY;
++    view.maxScrollY = maxScrollY;
++    view.layoutPending = layoutPending;
++}
++
++bool handleInputEvent(const InputEvent &event)
++{
++    const Action action = classify(event);
++    if (action == Action::Other)
++        return false;
++    if (syncChannel() || !channelAvailable())
++        return true;
++
++    switch (view.page) {
++    case Page::Chat:
++        handleChat(action, event.kbchar);
++        break;
++    case Page::Reply:
++        handleReply(action);
++        break;
++    case Page::Quick:
++        handlePresets(action);
++        break;
++    case Page::Compose:
++        handleCompose(action, event.kbchar);
++        break;
++    case Page::Confirm:
++        handleConfirm(action);
++        break;
++    case Page::Notifications:
++        handleNotifications(action);
++        break;
++    case Page::Setup:
++        break;
++    }
++    return true;
++}
++
++void drawFrame(OLEDDisplay *display, OLEDDisplayUiState *, int16_t x, int16_t y)
++{
++    syncChannel();
++    expirePendingSends();
++
++    const auto page = channelAvailable() ? view.page : Page::Setup;
++    const auto presets = page == Page::Quick ? loadPresets() : std::vector<std::string>();
++    if (page == Page::Quick)
++        view.presetIndex = std::clamp(view.presetIndex, 0, std::max(0, static_cast<int>(presets.size()) - 1));
++    const int battery = powerStatus && powerStatus->getHasBattery() ? powerStatus->getBatteryChargePercent() : -1;
++    const PagerFamilyChatView::Frame frame{page,
++                                         messages,
++                                         presets,
++                                         view.draft,
++                                         activeSelection(),
++                                         view.scrollY,
++                                         view.followLatest,
++                                         view.unread,
++                                         view.sendFailed,
++                                         screen && screen->isOverlayBannerShowing(),
++                                         page == Page::Notifications ? static_cast<int>(PagerFamilyAlerts::getMode()) : 0,
++                                         view.settingsFailed,
++                                         battery <= 100 ? battery : -1,
++                                         powerStatus && powerStatus->getIsCharging()};
++    const int maxScrollY = PagerFamilyChatView::drawFrame(display, x, y, frame);
++    if (page == Page::Confirm && !frame.showStockOverlay)
++        view.confirmShown = true;
++    if (page == Page::Chat && !frame.showStockOverlay) {
++        view.layoutPending = false;
++        view.maxScrollY = maxScrollY;
++        view.scrollY = view.followLatest ? maxScrollY : std::clamp(view.scrollY, 0, maxScrollY);
++        if (view.scrollY == maxScrollY) {
++            view.followLatest = true;
++            view.unread = false;
++        }
++        if (!view.queuedScrollSteps.empty()) {
++            for (const int step : view.queuedScrollSteps)
++                scrollChat(step);
++            view.queuedScrollSteps.clear();
++            if (screen)
++                screen->runNow();
++        }
++    }
++}
++
++} // namespace graphics::PagerFamilyUI
++
++#endif
+diff --git a/src/graphics/PagerFamilyUI.h b/src/graphics/PagerFamilyUI.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9f6276a3775d6a1634890c83a7c8397cfe020e62
+--- /dev/null
++++ b/src/graphics/PagerFamilyUI.h
+@@ -0,0 +1,24 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++#include "input/InputBroker.h"
++#include "mesh/generated/meshtastic/mesh.pb.h"
++#include <OLEDDisplayUi.h>
++
++namespace graphics
++{
++namespace PagerFamilyUI
++{
++
++void onFamilyMessage(const meshtastic_MeshPacket &packet);
++void onDelivery(uint32_t packetId, bool relayed);
++
++void resetToHome();
++bool handleInputEvent(const InputEvent &event);
++void drawFrame(OLEDDisplay *display, OLEDDisplayUiState *state, int16_t x, int16_t y);
++
++} // namespace PagerFamilyUI
++} // namespace graphics
++
++#endif

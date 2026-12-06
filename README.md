@@ -1,0 +1,42 @@
+# Family Pager
+
+A small Meshtastic firmware patch for the LilyGO T-LoRa Pager. The Pager opens to one conversation for a private channel named `Family`. Its header shows battery level when the Pager has a reading. Turn the wheel to scroll, press it to open **Reply**, and choose a quick reply or write one on the keyboard. **Reply → Notifications** offers **Off**, **Vibrate**, and **Sound**.
+
+Use a stock Meshtastic app to configure the radios and share a `Family` channel with a randomly generated 16- or 32-byte key. Use matching LoRa settings and the same channel key on both radios. Configure quick replies in the app’s Canned Message module. See the [Meshtastic channel guide](https://meshtastic.org/docs/software/android/user/messages-and-channels/).
+
+## Download and update
+
+Open **Actions → Build Family Pager**, select a successful run, and download its firmware artifact. Use the `firmware-tlora-pager-family-*.bin` **app-update** file for an existing Meshtastic installation on a T-LoRa Pager with the stock partition layout.
+
+The stock ESP32 update script writes the app at `0x10000` and preserves the configuration. With the Pager's USB serial port selected, run it with `-p <port> -f <app-update.bin>`. [Meshtastic ESP32 update script](https://github.com/meshtastic/firmware/blob/v2.7.26.54e0d8d/bin/device-update.sh)
+
+The artifact also includes a `.factory.bin` image, a `littlefs-*.bin` image, and an upstream `.mt.json` manifest with flash offsets. A clean install using the stock installer also requires `mt-esp32s3-ota.bin` from upstream.
+
+Host tests and ESP32-S3 image checks run automatically. The screen, radio, speaker, and vibration motor still need testing on a physical Pager.
+
+## Build and validate
+
+Use Bash, Git, and Python 3.12.11 or later. Install the pinned build dependencies in a venv, then build an exact upstream release tag from the repository root.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+bash scripts/build.sh v2.7.26.54e0d8d
+```
+
+The build target is `tlora-pager-family` and the default output directory is `dist/`. Run `python3 scripts/package.py verify dist` to check the output bundle. It includes `BUILD-PROVENANCE.json`, `SHA256SUMS`, and a corresponding source archive.
+
+The workflow checks GitHub’s latest public non-prerelease daily at 08:23 UTC. It skips rebuilding when an unexpired artifact already matches the upstream tag and repository commit. Meshtastic may call its latest release a beta. Use **Run workflow** with `upstream_tag` to build a specific release, including a prerelease. Pushes to `main` and same-repository pull requests validate against the pinned baseline.
+
+A patch conflict, a failed host test, or an invalid image fails the build before firmware is uploaded. The **Build Family Pager** run logs show the compatibility check, sanitizer-backed host tests, and image verification. Review a failed patch against the new upstream code before updating it.
+
+The host harness exercises the chat controller and RGB565 renderer with fake hardware. It covers channel changes, scrolling and long messages, emoji, send confirmation and router acknowledgments, and notification settings and tone generation. With Clang installed, prefix the build command with `VALIDATE_HOST=1` to run the sanitizer-backed checks during a local build. For a checkout you have already patched and built, run the harness directly.
+
+```sh
+SANITIZE=1 bash tests/run.sh /path/to/patched/firmware
+```
+
+## Source
+
+The patch is based on Meshtastic firmware v2.7.26.54e0d8d. Each build ships a `family-pager-<tag>-source.tar.gz` archive containing the patched upstream code, submodules, and build scripts. The modifications are distributed under GPLv3. [Upstream release](https://github.com/meshtastic/firmware/releases/tag/v2.7.26.54e0d8d) · [License](LICENSE)

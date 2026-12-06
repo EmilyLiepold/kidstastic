@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+    printf 'Usage: %s PATH_TO_BUILT_FIRMWARE_CHECKOUT\n' "$0" >&2
+    exit 2
+fi
+
+tests="$(cd "$(dirname "$0")" && pwd)"
+firmware="$(cd "$1" && pwd)"
+dependencies="$firmware/.pio/libdeps/tlora-pager-family"
+source="$firmware/src"
+fonts="$dependencies/ESP8266 and ESP32 OLED driver for SSD1306 displays/src"
+audio="$dependencies/ESP8266Audio/src"
+cxx="${CXX:-clang++}"
+
+if [[ ! -f "$fonts/OLEDDisplayFonts.cpp" || ! -f "$audio/AudioGeneratorRTTTL.cpp" || ! -f "$dependencies/Nanopb/pb.h" ]]; then
+    printf 'Build the tlora-pager-family target before running the host checks.\n' >&2
+    exit 2
+fi
+
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/family-pager-test.XXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$scratch"
+
+flags=(-std=c++17 -O2 -Wall -Wextra -Werror -DPAGER_FAMILY_UI=1)
+if [[ "$(uname -s)" == Darwin ]]; then
+    sdk="$(xcrun --show-sdk-path)"
+    flags+=(-isysroot "$sdk" -isystem "$sdk/usr/include/c++/v1")
+fi
+if [[ "${SANITIZE:-0}" == 1 ]]; then
+    flags+=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+fi
+
+chat_flags=(-DHAS_SCREEN=1 -DST7796_CS=0 -DPROGMEM= -include cstdint -I "$tests/chat/include" -I "$source" -I "$fonts")
+"$cxx" "${flags[@]}" "${chat_flags[@]}" -DdrawFrame=drawFirmwarePixels \
+    -c "$source/graphics/PagerFamilyChatView.cpp" -o renderer.o
+"$cxx" "${flags[@]}" "${chat_flags[@]}" renderer.o \
+    "$source/graphics/PagerFamilyUI.cpp" "$source/graphics/PagerFamilyChannel.cpp" \
+    "$source/graphics/EmoteRenderer.cpp" "$source/graphics/emotes.cpp" \
+    "$fonts/OLEDDisplayFonts.cpp" "$tests/chat/check.cpp" -o chat
+./chat
+
+proto_flags=(-I "$source" -I "$source/mesh/generated" -I "$dependencies/Nanopb")
+"$cxx" "${flags[@]}" -I "$tests/channel/include" "${proto_flags[@]}" \
+    "$source/graphics/PagerFamilyChannel.cpp" "$tests/channel/check.cpp" -o channel
+./channel
+"$cxx" "${flags[@]}" -I "$tests/alerts/include" "${proto_flags[@]}" \
+    "$source/graphics/PagerFamilyAlerts.cpp" "$tests/alerts/check.cpp" -o alerts
+./alerts
+
+python3 "$tests/router/extract.py" "$firmware" > selected-methods.inc
+"$cxx" "${flags[@]}" -I "$scratch" "$tests/router/check.cpp" -o router
+./router
+
+tone="$(sed -n 's/.*familyRingtone\[\] = "\([^"]*\)";/\1/p' "$source/modules/ExternalNotificationModule.cpp")"
+test -n "$tone"
+"$cxx" "${flags[@]}" -I "$tests/alerts/include" -I "$audio" "-DFAMILY_TONE=\"$tone\"" \
+    "$audio/AudioGeneratorRTTTL.cpp" "$tests/alerts/check-tone.cpp" -o tone
+./tone

@@ -1,0 +1,839 @@
+#include "configuration.h"
+#include "graphics/PagerFamilyAlerts.h"
+#include "graphics/PagerFamilyChatView.h"
+#include "graphics/PagerFamilyUI.h"
+#include "graphics/TFTDisplay.h"
+#ifndef CONTROLLER_ONLY
+#include "graphics/EmoteRenderer.h"
+#endif
+#include "mesh/Channels.h"
+
+#include <array>
+#include <cassert>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <random>
+#include <utility>
+
+using namespace graphics::PagerFamilyChatView;
+namespace ui = graphics::PagerFamilyUI;
+namespace alerts = graphics::PagerFamilyAlerts;
+
+NodeDB db;
+NodeDB *nodeDB = &db;
+FakeConfig config;
+FakeOwner owner;
+uint32_t nowMs = 100;
+graphics::Screen fakeScreen;
+graphics::Screen *screen = &fakeScreen;
+PowerStatus fakePower;
+PowerStatus *powerStatus = &fakePower;
+MessageStore messageStore;
+CannedMessageModule fakeCanned;
+CannedMessageModule *cannedMessageModule = &fakeCanned;
+Channels channels;
+
+alerts::Mode savedMode = alerts::Mode::Vibrate;
+bool failSettings = false;
+int saveAttempts = 0;
+alerts::Mode alerts::getMode() { return savedMode; }
+bool alerts::setMode(Mode mode)
+{
+    ++saveAttempts;
+    if (failSettings)
+        return false;
+    savedMode = mode;
+    return true;
+}
+
+struct FrameSnapshot {
+    Page page{};
+    std::deque<ChatMessage> messages;
+    std::vector<std::string> presets;
+    std::string draft;
+    int selected{};
+    int scroll{};
+    int maxScroll{};
+    bool follow{};
+    bool unread{};
+    bool failed{};
+    int alertMode{};
+    bool settingsFailed{};
+    int batteryPercent = -1;
+    bool charging = false;
+} snapshot;
+
+namespace graphics::PagerFamilyChatView
+{
+#ifndef CONTROLLER_ONLY
+int drawFirmwarePixels(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame);
+#endif
+int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
+{
+#ifdef CONTROLLER_ONLY
+    int height = 0;
+    if (frame.page == Page::Chat && !frame.showStockOverlay) {
+        for (auto &message : frame.messages) {
+            message.heightPx = 39 + 19 * (message.text.size() / 42 +
+                                          std::count(message.text.begin(), message.text.end(), '\n'));
+            height += message.heightPx;
+        }
+    }
+    const int maxScroll = std::max(0, height - 120);
+    (void)display;
+    (void)x;
+    (void)y;
+#else
+    const int maxScroll = drawFirmwarePixels(display, x, y, frame);
+#endif
+    snapshot = {frame.page, frame.messages, frame.presets, frame.draft, frame.selected,
+                frame.scrollY, maxScroll, frame.followLatest, frame.unread, frame.sendFailed,
+                frame.alertMode, frame.settingsFailed, frame.batteryPercent, frame.charging};
+    return maxScroll;
+}
+}
+
+TFTDisplay display;
+
+void draw()
+{
+    display.usesFamilyFrame = false;
+    display.operations.clear();
+    ui::drawFrame(&display, nullptr, 0, 0);
+#ifndef CONTROLLER_ONLY
+    assert(display.usesFamilyFrame == !fakeScreen.overlayShowing);
+#endif
+}
+
+void draw(Page page)
+{
+    draw();
+    assert(snapshot.page == page);
+}
+
+void input(input_broker_event event, unsigned char key = 0)
+{
+    assert(ui::handleInputEvent({"TLoRaPager", event, key, 0, 0}));
+}
+
+void type(const std::string &text)
+{
+    for (const auto key : text)
+        input(INPUT_BROKER_ANYKEY, key);
+}
+
+void next(int steps = 1)
+{
+    for (int i = 0; i < steps; ++i)
+        input(INPUT_BROKER_USER_PRESS);
+}
+
+void previous(int steps = 1)
+{
+    for (int i = 0; i < steps; ++i)
+        input(INPUT_BROKER_ALT_PRESS);
+}
+
+void select()
+{
+    input(INPUT_BROKER_SELECT);
+}
+
+meshtastic_MeshPacket packet(const std::string &message)
+{
+    static uint32_t id = 200;
+    meshtastic_MeshPacket packet;
+    packet.id = id++;
+    assert(message.size() <= sizeof(packet.decoded.payload.bytes));
+    packet.decoded.payload.size = message.size();
+    std::memcpy(packet.decoded.payload.bytes, message.data(), message.size());
+    return packet;
+}
+
+void incoming(const std::string &message)
+{
+    ui::onFamilyMessage(packet(message));
+}
+
+void enableFamily()
+{
+    auto &settings = channels.slots[2];
+    settings.role = meshtastic_Channel_Role_SECONDARY;
+    settings.has_settings = true;
+    std::strcpy(settings.settings.name, "Family");
+    settings.settings.psk.size = 16;
+    settings.settings.psk.bytes[0] = 51;
+    draw(Page::Chat);
+}
+
+#ifndef CONTROLLER_ONLY
+uint16_t pixelAt(int x, int y)
+{
+    return display.pixels.at(y * display.getWidth() + x);
+}
+
+struct Position {
+    int x, y;
+    bool operator==(const Position &other) const { return x == other.x && y == other.y; }
+};
+
+std::optional<Position> shapePosition(std::vector<Position> ink)
+{
+    int minX = 480, minY = 222, maxX = 0, maxY = 0;
+    for (const auto &point : ink) {
+        minX = std::min(minX, point.x);
+        minY = std::min(minY, point.y);
+        maxX = std::max(maxX, point.x);
+        maxY = std::max(maxY, point.y);
+    }
+    assert(!ink.empty());
+    const int boxWidth = maxX - minX + 1;
+    const int boxHeight = maxY - minY + 1;
+    std::vector<bool> pixels(boxWidth * boxHeight, false);
+    for (auto &pixel : ink) {
+        pixel.x -= minX;
+        pixel.y -= minY;
+        pixels[pixel.y * boxWidth + pixel.x] = true;
+    }
+    std::vector<Position> spaces;
+    for (int y = 0; y < boxHeight; ++y)
+        for (int x = 0; x < boxWidth; ++x)
+            if (!pixels[y * boxWidth + x])
+                spaces.push_back({x, y});
+    const auto stride = display.getWidth();
+    for (int y = 0; y <= display.getHeight() - boxHeight; ++y) {
+        for (int x = 0; x <= stride - boxWidth; ++x) {
+            const auto base = display.pixels.begin() + y * stride + x;
+            const auto color = *(base + ink.front().y * stride + ink.front().x);
+            const auto sameColor = [&](const Position &point) { return *(base + point.y * stride + point.x) == color; };
+            if (std::all_of(ink.begin(), ink.end(), sameColor) && std::none_of(spaces.begin(), spaces.end(), sameColor))
+                return Position{x, y};
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<Position> textPosition(const std::string &label, const uint8_t *font)
+{
+    std::vector<Position> ink;
+    emitFontBits(font, label, [&](int x, int y) { ink.push_back({x, y}); });
+    return shapePosition(std::move(ink));
+}
+
+std::optional<Position> emotePosition(const graphics::Emote &emote)
+{
+    std::vector<Position> ink;
+    const int stride = (emote.width + 7) / 8;
+    for (int y = 0; y < emote.height; ++y)
+        for (int x = 0; x < emote.width; ++x)
+            if (emote.bitmap[y * stride + x / 8] & (1U << (x % 8)))
+                ink.push_back({x, y});
+    return shapePosition(std::move(ink));
+}
+
+void writePreview(const char *name)
+{
+    std::ofstream out(name, std::ios::binary);
+    out << "P6\n" << display.getWidth() << ' ' << display.getHeight() << "\n255\n";
+    for (const uint16_t pixel : display.pixels) {
+        const std::array<uint8_t, 3> rgb{static_cast<uint8_t>(255 * (pixel >> 11) / 31),
+                                         static_cast<uint8_t>(255 * ((pixel >> 5) & 63) / 63),
+                                         static_cast<uint8_t>(255 * (pixel & 31) / 31)};
+        out.write(reinterpret_cast<const char *>(rgb.data()), rgb.size());
+    }
+}
+#endif
+
+void checkFilteringAndAlignment()
+{
+    draw(Page::Setup);
+    select();
+    draw(Page::Setup);
+    enableFamily();
+    const int baseline = fakeScreen.wakeRequests;
+    auto wrongChannel = packet("Other channel message");
+    wrongChannel.channel = 0;
+    ui::onFamilyMessage(wrongChannel);
+    auto direct = packet("Direct packet");
+    direct.to = db.getNodeNum();
+    ui::onFamilyMessage(direct);
+    auto pki = packet("PKI packet");
+    pki.pki_encrypted = true;
+    ui::onFamilyMessage(pki);
+    auto own = packet("Duplicate of our own send");
+    own.from = db.getNodeNum();
+    ui::onFamilyMessage(own);
+    incoming("   ");
+    draw(Page::Chat);
+    assert(snapshot.messages.empty() && fakeScreen.wakeRequests == baseline);
+    incoming("First inbound");
+    draw(Page::Chat);
+    assert(snapshot.messages.size() == 1 && snapshot.messages.front().sender == "Alex");
+    assert(fakeScreen.wakeRequests == baseline + 1);
+
+    select();
+    draw(Page::Reply);
+    assert(snapshot.selected == 0);
+#ifndef CONTROLLER_ONLY
+    writePreview("reply.ppm");
+#endif
+    select();
+    draw(Page::Quick);
+    assert(snapshot.presets.size() == 3);
+    next();
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.draft == "On my way" && snapshot.selected == 0);
+    select();
+    draw(Page::Quick);
+    assert(fakeCanned.sent.empty());
+    select();
+    previous();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 0);
+    next();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 1);
+    select();
+    draw(Page::Chat);
+    assert(fakeCanned.sent == std::vector<std::string>{"On my way"});
+    assert(fakeCanned.dest == NODENUM_BROADCAST && fakeCanned.channel == 2);
+    assert(snapshot.messages.size() == 2 && snapshot.messages.back().delivery == Delivery::Pending);
+    ui::onDelivery(92, true);
+    draw(Page::Chat);
+    assert(snapshot.messages.back().delivery == Delivery::Pending);
+    ui::onDelivery(91, true);
+    draw(Page::Chat);
+    assert(snapshot.messages.back().delivery == Delivery::Relayed);
+#ifndef CONTROLLER_ONLY
+    const auto gotText = textPosition("First inbound", FONT_MEDIUM_LOCAL);
+    const auto sentText = textPosition("On my way", FONT_MEDIUM_LOCAL);
+    assert(gotText && gotText->x < 40 && sentText && sentText->x > 280 && sentText->y > gotText->y);
+    const auto title = textPosition("Family", FONT_MEDIUM_LOCAL);
+    assert(title && title->x >= 16 && title->x < 23 && title->y < 14);
+    assert(!textPosition("Family", FONT_LARGE_LOCAL));
+    assert(!textPosition("Private channel", FONT_SMALL_LOCAL));
+    assert(pixelAt(240, 26) == COLOR565(33, 34, 30));
+    assert(pixelAt(240, 27) == COLOR565(77, 76, 63));
+    assert(pixelAt(240, 28) == COLOR565(24, 25, 22));
+    assert(textPosition("Alex", FONT_SMALL_LOCAL));
+    assert(textPosition("Relayed on the mesh", FONT_SMALL_LOCAL));
+    const auto reply = textPosition("Reply", FONT_MEDIUM_LOCAL);
+    assert(reply && reply->x >= 347 && reply->y > 175);
+    for (const auto *label : {"From Alex", "From you", "Received", "Sent", "Quick reply"}) {
+        assert(!textPosition(label, FONT_LARGE_LOCAL));
+        assert(!textPosition(label, FONT_MEDIUM_LOCAL));
+        assert(!textPosition(label, FONT_SMALL_LOCAL));
+    }
+    const auto incomingFill = pixelAt(20, gotText->y);
+    const auto outgoingFill = pixelAt(450, sentText->y + 4);
+    const auto bodyFill = pixelAt(240, gotText->y);
+    const auto replyFill = pixelAt(356, reply->y + 3);
+    assert(incomingFill == COLOR565(49, 54, 58));
+    assert(outgoingFill == COLOR565(59, 63, 40));
+    assert(bodyFill == COLOR565(24, 25, 22));
+    assert(replyFill == COLOR565(241, 184, 91));
+    writePreview("chat.ppm");
+#endif
+}
+
+void checkScrollingAndLayout()
+{
+    channels.slots[2].settings.psk.bytes[0]++;
+    draw(Page::Chat);
+    const std::string longLine =
+        "Oldest marker\nThis has many rows of text and wraps normally too.\n"
+        "Row three\nRow four\nRow five\nRow six\nRow seven\nRow eight\nLast part here";
+    incoming(longLine);
+    incoming("Middle marker");
+    incoming("Latest marker");
+    draw(Page::Chat);
+    draw(Page::Chat);
+    assert(snapshot.follow && snapshot.maxScroll > 140 && snapshot.scroll == snapshot.maxScroll);
+    assert(snapshot.messages.front().heightPx > 150);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Latest marker", FONT_MEDIUM_LOCAL));
+    assert(!textPosition("Oldest marker", FONT_MEDIUM_LOCAL));
+    const auto reply = textPosition("Reply", FONT_MEDIUM_LOCAL);
+    assert(reply && reply->y > 175);
+#endif
+    previous(2);
+    draw(Page::Chat);
+    assert(!snapshot.follow && snapshot.scroll == snapshot.maxScroll - 52);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Last part here", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Reply", FONT_MEDIUM_LOCAL) == reply);
+#endif
+    previous(20);
+    draw(Page::Chat);
+    assert(!snapshot.follow && snapshot.scroll == 0);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Oldest marker", FONT_MEDIUM_LOCAL));
+    assert(!textPosition("Latest marker", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Reply", FONT_MEDIUM_LOCAL) == reply);
+#endif
+    incoming("New arrival");
+    draw(Page::Chat);
+    assert(snapshot.unread && !snapshot.follow && snapshot.scroll == 0);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("New message below", FONT_SMALL_LOCAL));
+    assert(textPosition("Reply", FONT_MEDIUM_LOCAL) == reply);
+    writePreview("history.ppm");
+#endif
+    fakeScreen.overlayShowing = true;
+    draw(Page::Chat);
+    fakeScreen.overlayShowing = false;
+    draw(Page::Chat);
+    assert(snapshot.unread && !snapshot.follow && snapshot.scroll == 0);
+    select();
+    draw(Page::Reply);
+    assert(snapshot.selected == 0);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Chat);
+    assert(snapshot.unread && snapshot.scroll == 0);
+    next(20);
+    draw(Page::Chat);
+    assert(snapshot.follow && !snapshot.unread && snapshot.scroll == snapshot.maxScroll);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("New arrival", FONT_MEDIUM_LOCAL));
+    assert(!textPosition("New message below", FONT_SMALL_LOCAL));
+#endif
+    incoming("Queued after a new message");
+    previous(2);
+    draw(Page::Chat);
+    draw(Page::Chat);
+    assert(!snapshot.follow && snapshot.scroll == snapshot.maxScroll - 52);
+}
+
+void checkTypingAndReconfiguration()
+{
+    select();
+    next();
+    select();
+    draw(Page::Compose);
+    type("Typing testZ");
+    input(INPUT_BROKER_BACK);
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.draft == "Typing test" && snapshot.selected == 0);
+    next();
+    fakeCanned.failSend = true;
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.failed && fakeCanned.sent.size() == 1);
+    fakeCanned.failSend = false;
+    select();
+    draw(Page::Chat);
+    assert(snapshot.messages.back().text == "Typing test" && snapshot.messages.back().delivery == Delivery::Pending);
+    nowMs += 60001;
+    draw(Page::Chat);
+    assert(snapshot.messages.back().delivery == Delivery::Unconfirmed);
+    ui::onDelivery(92, true);
+    draw(Page::Chat);
+    assert(snapshot.messages.back().delivery == Delivery::Relayed);
+
+    type("Switch channel during review");
+    draw(Page::Compose);
+    select();
+    draw(Page::Confirm);
+    next();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 1);
+    channels.slots[2].settings.psk.bytes[0]++;
+    select();
+    draw(Page::Chat);
+    assert(snapshot.messages.empty() && snapshot.draft.empty() && fakeCanned.sent.size() == 2);
+    channels.slots[2].settings.psk.size = 1;
+    draw(Page::Setup);
+    enableFamily();
+}
+
+void checkLongUnbrokenText()
+{
+    channels.slots[2].settings.psk.bytes[0]++;
+    draw(Page::Chat);
+    const std::string longWord = "Start marker\n" + std::string(200, 'W') + "\nEnd marker";
+    incoming(longWord);
+    draw(Page::Chat);
+    draw(Page::Chat);
+    assert(snapshot.messages.front().text == longWord);
+    assert(snapshot.messages.front().heightPx > 140 && snapshot.maxScroll > 25);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("End marker", FONT_MEDIUM_LOCAL));
+    assert(!textPosition("Start marker", FONT_MEDIUM_LOCAL));
+#endif
+    previous(20);
+    draw(Page::Chat);
+    assert(!snapshot.follow && snapshot.scroll == 0);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Start marker", FONT_MEDIUM_LOCAL));
+    assert(!textPosition("End marker", FONT_MEDIUM_LOCAL));
+#endif
+    next(20);
+    draw(Page::Chat);
+    assert(snapshot.follow && snapshot.scroll == snapshot.maxScroll);
+}
+
+void checkNotifications()
+{
+    select();
+    next(2);
+    draw(Page::Reply);
+    assert(snapshot.selected == 2);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Notifications", FONT_MEDIUM_LOCAL));
+#endif
+    select();
+    draw(Page::Notifications);
+    assert(snapshot.selected == 1 && snapshot.alertMode == 1);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Off", FONT_MEDIUM_LOCAL));
+    const auto vibrate = textPosition("Vibrate", FONT_MEDIUM_LOCAL);
+    assert(vibrate);
+    assert(textPosition("Sound", FONT_MEDIUM_LOCAL));
+    const auto current = textPosition("Current", FONT_SMALL_LOCAL);
+    assert(current && std::abs(current->y - vibrate->y) < 7);
+    assert(pixelAt(240, 83) == COLOR565(63, 52, 38));
+    assert(pixelAt(240, 67) == COLOR565(241, 184, 91));
+    assert(pixelAt(21, 83) == COLOR565(241, 184, 91));
+    assert(pixelAt(240, 49) == COLOR565(44, 45, 39));
+    writePreview("notifications.ppm");
+#endif
+    previous();
+    select();
+    draw(Page::Reply);
+    assert(savedMode == alerts::Mode::Off && saveAttempts == 1);
+    select();
+    draw(Page::Notifications);
+    assert(snapshot.selected == 0 && snapshot.alertMode == 0);
+    next(2);
+    failSettings = true;
+    select();
+    draw(Page::Notifications);
+    assert(snapshot.settingsFailed && savedMode == alerts::Mode::Off && snapshot.alertMode == 0 && saveAttempts == 2);
+    failSettings = false;
+    select();
+    draw(Page::Reply);
+    assert(savedMode == alerts::Mode::Sound && saveAttempts == 3);
+    select();
+    draw(Page::Notifications);
+    assert(snapshot.selected == 2 && snapshot.alertMode == 2);
+    previous();
+    input(INPUT_BROKER_CANCEL);
+    draw(Page::Reply);
+    assert(savedMode == alerts::Mode::Sound && saveAttempts == 3);
+}
+
+void freshChat()
+{
+    ++channels.slots[2].settings.psk.bytes[0];
+    draw(Page::Chat);
+    assert(snapshot.messages.empty());
+}
+
+void checkBattery()
+{
+    ui::resetToHome();
+    draw(Page::Chat);
+    assert(snapshot.batteryPercent == 78 && !snapshot.charging);
+#ifndef CONTROLLER_ONLY
+    const auto status = textPosition("78%", FONT_SMALL_LOCAL);
+    assert(status && status->x > 360 && status->y < 27);
+    assert(pixelAt(438, 13) == COLOR565(198, 190, 165));
+    assert(pixelAt(455, 13) == COLOR565(33, 34, 30));
+    const auto batteryRegion = []() {
+        std::vector<uint16_t> pixels;
+        for (int y = 0; y < 27; ++y)
+            for (int x = 360; x < display.getWidth(); ++x)
+                pixels.push_back(pixelAt(x, y));
+        return pixels;
+    };
+    const auto normal = batteryRegion();
+#endif
+    fakePower.charging = true;
+    draw(Page::Chat);
+    assert(snapshot.batteryPercent == 78 && snapshot.charging);
+#ifndef CONTROLLER_ONLY
+    const auto charging = batteryRegion();
+    assert(charging != normal);
+    assert(textPosition("Charging 78%", FONT_SMALL_LOCAL));
+    assert(pixelAt(438, 13) == COLOR565(241, 184, 91));
+#endif
+    fakePower.charging = false;
+    fakePower.batteryPercent = 12;
+    draw(Page::Chat);
+    assert(snapshot.batteryPercent == 12 && !snapshot.charging);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("12%", FONT_SMALL_LOCAL));
+    assert(pixelAt(438, 13) == COLOR565(247, 163, 117));
+    assert(pixelAt(442, 13) == COLOR565(33, 34, 30));
+#endif
+    fakePower.hasBattery = false;
+    draw(Page::Chat);
+    assert(snapshot.batteryPercent == -1);
+#ifndef CONTROLLER_ONLY
+    const auto noBattery = batteryRegion();
+    assert(noBattery != normal && noBattery != charging);
+    assert(!textPosition("78%", FONT_SMALL_LOCAL));
+#endif
+    fakePower.hasBattery = true;
+    fakePower.batteryPercent = 101;
+    draw(Page::Chat);
+    assert(snapshot.batteryPercent == -1);
+#ifndef CONTROLLER_ONLY
+    assert(batteryRegion() == noBattery);
+#endif
+    powerStatus = nullptr;
+    draw(Page::Chat);
+    assert(snapshot.batteryPercent == -1 && !snapshot.charging);
+#ifndef CONTROLLER_ONLY
+    assert(batteryRegion() == noBattery);
+#endif
+    fakePower = {};
+    powerStatus = &fakePower;
+    select();
+    draw(Page::Reply);
+#ifndef CONTROLLER_ONLY
+    assert(!textPosition("78%", FONT_SMALL_LOCAL));
+#endif
+    input(INPUT_BROKER_BACK);
+    draw(Page::Chat);
+}
+
+void checkWakeAndEviction()
+{
+    freshChat();
+    for (int n = 0; n < 40; ++n)
+        incoming("Entry " + std::to_string(n));
+    draw(Page::Chat);
+    draw(Page::Chat);
+    assert(snapshot.messages.size() == 40 && snapshot.follow);
+    previous(18);
+    draw(Page::Chat);
+    const int oldScroll = snapshot.scroll;
+    const int removedHeight = snapshot.messages[0].heightPx + snapshot.messages[1].heightPx;
+    incoming("Entry 40");
+    incoming("Entry 41");
+    draw(Page::Chat);
+    assert(snapshot.messages.size() == 40);
+    assert(snapshot.messages.front().text == "Entry 2" && snapshot.messages.back().text == "Entry 41");
+    assert(snapshot.scroll == oldScroll - removedHeight && snapshot.unread && !snapshot.follow);
+
+    select();
+    next(2);
+    select();
+    draw(Page::Notifications);
+    assert(snapshot.selected == static_cast<int>(savedMode));
+    const int saves = saveAttempts;
+    previous();
+    draw(Page::Notifications);
+    assert(snapshot.selected != static_cast<int>(savedMode));
+    ui::resetToHome();
+    draw(Page::Chat);
+    assert(snapshot.messages.size() == 40 && snapshot.follow && !snapshot.unread);
+    assert(savedMode == alerts::Mode::Sound && saveAttempts == saves);
+    select();
+    next(2);
+    select();
+    draw(Page::Notifications);
+    assert(snapshot.selected == static_cast<int>(savedMode));
+    ui::resetToHome();
+    draw(Page::Chat);
+
+    incoming("Entry 42");
+    previous(500);
+    draw(Page::Chat);
+    draw(Page::Chat);
+    assert(snapshot.messages.front().text == "Entry 3" && snapshot.messages.back().text == "Entry 42");
+    assert(!snapshot.follow && snapshot.scroll == snapshot.maxScroll - 16 * 26);
+}
+
+void sendFromChat(const std::string &text)
+{
+    type(text);
+    select();
+    draw(Page::Confirm);
+    next();
+    draw(Page::Confirm);
+    select();
+    draw(Page::Chat);
+}
+
+void checkMultipleRelays()
+{
+    freshChat();
+    const uint32_t firstId = 91 + fakeCanned.sent.size();
+    sendFromChat("First send");
+    sendFromChat("Second send");
+    assert(snapshot.messages.size() == 2);
+    assert(snapshot.messages[0].delivery == Delivery::Pending && snapshot.messages[1].delivery == Delivery::Pending);
+    ui::onDelivery(firstId, false);
+    draw(Page::Chat);
+    assert(snapshot.messages[0].delivery == Delivery::Unconfirmed && snapshot.messages[1].delivery == Delivery::Pending);
+    ui::onDelivery(firstId + 1, true);
+    draw(Page::Chat);
+    assert(snapshot.messages[0].delivery == Delivery::Unconfirmed && snapshot.messages[1].delivery == Delivery::Relayed);
+    ui::onDelivery(firstId, true);
+    draw(Page::Chat);
+    assert(snapshot.messages[0].delivery == Delivery::Relayed && snapshot.messages[1].delivery == Delivery::Relayed);
+    ui::onDelivery(firstId, false);
+    draw(Page::Chat);
+    assert(snapshot.messages[0].delivery == Delivery::Relayed);
+}
+
+void checkReviewCannotBeSkipped()
+{
+    freshChat();
+    const auto sends = fakeCanned.sent.size();
+    type("Never send unseen");
+    select();
+    next();
+    select();
+    draw(Page::Compose);
+    assert(fakeCanned.sent.size() == sends);
+    select();
+    fakeScreen.overlayShowing = true;
+    draw(Page::Confirm);
+    next();
+    select();
+    fakeScreen.overlayShowing = false;
+    draw(Page::Compose);
+    assert(fakeCanned.sent.size() == sends);
+    select();
+    draw(Page::Confirm);
+    next();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 1);
+    assert(!ui::handleInputEvent({"UserButton", INPUT_BROKER_SELECT, 0, 0, 0}));
+    draw(Page::Confirm);
+    assert(snapshot.selected == 1 && fakeCanned.sent.size() == sends);
+    input(INPUT_BROKER_CANCEL);
+    draw(Page::Compose);
+    assert(fakeCanned.sent.size() == sends);
+}
+
+void checkEdgePayloads()
+{
+    freshChat();
+    const std::string text = "Left edge\tIt\u2019s safe\n"
+                             "caf\u00e9\n"
+                             "Thumb \U0001F44D\n"
+                             "Unknown \U0001FA75\n"
+                             "Truncated \xf0\x9f";
+    incoming(text);
+    draw(Page::Chat);
+    assert(snapshot.messages.size() == 1);
+    auto storedText = text;
+    storedText[9] = ' ';
+    assert(snapshot.messages.front().text == storedText);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Left edge It's safe", FONT_MEDIUM_LOCAL));
+    assert(textPosition("caf\xe9", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Unknown ?", FONT_MEDIUM_LOCAL));
+    const auto *thumb = graphics::EmoteRenderer::findEmoteByLabel("\U0001F44D");
+    assert(thumb);
+    const auto position = emotePosition(*thumb);
+    assert(position && position->x > 65 && position->x < 115);
+    writePreview("emoji.ppm");
+#endif
+    const std::string start = "Begin ";
+    const std::string end = " EndMarker";
+    type(start + std::string(MAX_TEXT_LENGTH - start.size() - end.size(), 'W') + end + "too long");
+    draw(Page::Compose);
+    assert(snapshot.draft.size() == MAX_TEXT_LENGTH && snapshot.draft.substr(snapshot.draft.size() - end.size()) == end);
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 0);
+#ifndef CONTROLLER_ONLY
+    writePreview("review.ppm");
+    assert(textPosition("Begin", FONT_SMALL_LOCAL));
+    assert(textPosition("EndMarker", FONT_SMALL_LOCAL));
+#endif
+}
+
+void checkRandomizedInteractions()
+{
+    freshChat();
+    std::mt19937 generator(0x727B1F59);
+    constexpr std::array events{INPUT_BROKER_USER_PRESS, INPUT_BROKER_ALT_PRESS, INPUT_BROKER_SELECT,
+                                INPUT_BROKER_BACK, INPUT_BROKER_CANCEL, INPUT_BROKER_ANYKEY};
+    for (int step = 0; step < 1600; ++step) {
+        const auto action = generator() % 14;
+        const auto before = snapshot.page;
+        const auto selected = snapshot.selected;
+        const auto previousDraft = snapshot.draft;
+        const auto previousSends = fakeCanned.sent.size();
+        const auto previousSaves = saveAttempts;
+        const auto sizeBefore = snapshot.messages.size();
+        if (action < events.size()) {
+            input(events[action], ' ' + generator() % 95);
+        } else if (action < 10) {
+            std::string bytes(1 + generator() % sizeof(PacketData{}.payload.bytes), 'A');
+            for (size_t index = 1; index < bytes.size(); ++index)
+                bytes[index] = static_cast<char>(generator() % 256);
+            auto msg = packet(bytes);
+            if (action == 9)
+                msg.channel = 0;
+            ui::onFamilyMessage(msg);
+        } else if (action == 10) {
+            fakeScreen.overlayShowing = true;
+            draw();
+            fakeScreen.overlayShowing = false;
+        } else if (action == 11) {
+            ui::resetToHome();
+        } else if (action == 12) {
+            const bool changed = step % 4 == 0;
+            if (changed)
+                ++channels.slots[2].settings.psk.bytes[0];
+            nowMs += generator() % 8000;
+        } else if (fakeCanned.sent.size() != 0) {
+            ui::onDelivery(90 + fakeCanned.sent.size(), generator() % 2 != 0);
+        }
+        draw();
+        if (snapshot.page == Page::Chat)
+            draw();
+        assert(snapshot.messages.size() <= 40 && snapshot.draft.size() <= MAX_TEXT_LENGTH);
+        if (action == 9)
+            assert(snapshot.messages.size() == sizeBefore);
+        if (action == 11)
+            assert(snapshot.page == Page::Chat && snapshot.draft.empty());
+        if (fakeCanned.sent.size() != previousSends) {
+            assert(action == 2 && before == Page::Confirm && selected == 1);
+            assert(fakeCanned.sent.size() == previousSends + 1 && fakeCanned.sent.back() == previousDraft);
+            assert(fakeCanned.channel == 2 && fakeCanned.dest == NODENUM_BROADCAST);
+        }
+        if (saveAttempts != previousSaves) {
+            assert(action == 2 && before == Page::Notifications && saveAttempts == previousSaves + 1);
+            assert(static_cast<int>(savedMode) == selected);
+        }
+        if (snapshot.page == Page::Chat) {
+            assert(snapshot.scroll >= 0 && snapshot.scroll <= snapshot.maxScroll);
+            assert(!snapshot.follow || (snapshot.scroll == snapshot.maxScroll && !snapshot.unread));
+        }
+    }
+}
+
+int main()
+{
+    meshtastic_NodeInfoLite alex;
+    alex.num = 1;
+    std::strcpy(alex.user.long_name, "Alex");
+    db.nodes.push_back(alex);
+    checkFilteringAndAlignment();
+    checkScrollingAndLayout();
+    checkTypingAndReconfiguration();
+    checkLongUnbrokenText();
+    checkNotifications();
+    checkBattery();
+    checkWakeAndEviction();
+    checkReviewCannotBeSkipped();
+    checkMultipleRelays();
+    checkEdgePayloads();
+    checkRandomizedInteractions();
+#ifdef CONTROLLER_ONLY
+    std::cout << "Pager Family controller checks passed\n";
+#else
+    std::cout << "Pager Family controller and rendered RGB565 chat checks passed\n";
+#endif
+}
