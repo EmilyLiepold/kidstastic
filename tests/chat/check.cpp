@@ -13,6 +13,7 @@
 #include <cassert>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <random>
 #include <utility>
@@ -54,10 +55,13 @@ bool failShareSave = false;
 bool ownFresh = false;
 location::ShareStatus previewStatus = location::ShareStatus::Ready;
 location::ShareStatus sentStatus = location::ShareStatus::Queued;
+uint32_t previewAge = 4062;
 uint32_t attachedToText = 0;
 int attachments = 0;
 std::vector<bool> findingChanges;
 std::vector<location::FamilyMember> fixes;
+std::map<uint32_t, location::ShareStatus> radioStatuses;
+std::vector<uint32_t> radioQueries;
 
 bool location::shareEnabled() { return sharing; }
 bool location::setShareEnabled(bool enabled)
@@ -67,9 +71,11 @@ bool location::setShareEnabled(bool enabled)
     sharing = enabled;
     return true;
 }
-location::ShareStatus location::preview(int channel)
+location::ShareStatus location::preview(int channel, uint32_t *ageMs)
 {
     assert(channel == 2);
+    if (ageMs)
+        *ageMs = sharing && previewStatus == ShareStatus::Ready ? previewAge : UINT32_MAX;
     return sharing ? previewStatus : ShareStatus::Off;
 }
 uint64_t location::shareScope(int channel)
@@ -87,7 +93,14 @@ location::ShareStatus location::shareAfterText(int channel, uint64_t scope, uint
     assert(scope == 61);
     ++attachments;
     attachedToText = textId;
+    if (sentStatus == ShareStatus::Queued)
+        radioStatuses.emplace(textId, ShareStatus::Queued);
     return sentStatus;
+}
+location::ShareStatus location::transmissionStatus(uint32_t textId)
+{
+    radioQueries.push_back(textId);
+    return radioStatuses.at(textId);
 }
 size_t location::list(FamilyMember *members, size_t capacity, bool &current)
 {
@@ -117,6 +130,7 @@ struct FrameSnapshot {
     LocationStatus location = LocationStatus::Off;
     std::vector<LocationRow> locations;
     bool ownFresh = false;
+    uint32_t gpsFixAgeMs = UINT32_MAX;
 } snapshot;
 
 namespace graphics::PagerFamilyChatView
@@ -145,7 +159,7 @@ int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
     snapshot = {frame.page, frame.messages, frame.presets, frame.draft, frame.selected,
                 frame.scrollY, maxScroll, frame.followLatest, frame.unread, frame.sendFailed,
                 frame.alertMode, frame.settingsFailed, frame.batteryPercent, frame.charging, frame.shareLocation, frame.location,
-                frame.locations ? *frame.locations : std::vector<LocationRow>{}, frame.ownLocationFresh};
+                frame.locations ? *frame.locations : std::vector<LocationRow>{}, frame.ownLocationFresh, frame.gpsFixAgeMs};
     return maxScroll;
 }
 }
@@ -404,7 +418,7 @@ void checkFilteringAndAlignment()
     assert(pixelAt(240, 27) == COLOR565(77, 76, 63));
     assert(pixelAt(240, 28) == COLOR565(24, 25, 22));
     assert(textPosition("Alex", FONT_SMALL_LOCAL));
-    assert(textPosition("Relayed on the mesh", FONT_SMALL_LOCAL));
+    assert(textPosition("Text relayed on mesh", FONT_SMALL_LOCAL));
     const auto reply = textPosition("Reply", FONT_MEDIUM_LOCAL);
     assert(reply && reply->x >= 347 && reply->y > 175);
     assert(footerPixels(16, 230) == emptyLeft);
@@ -970,7 +984,7 @@ void checkLocationControls()
 #endif
     select();
     draw(Page::ShareLocation);
-    assert(snapshot.selected == 0 && !snapshot.sharing && !sharing);
+    assert(snapshot.selected == 0 && !snapshot.sharing && !sharing && findingChanges.empty());
 #ifndef CONTROLLER_ONLY
     assert(textPosition("Off", FONT_MEDIUM_LOCAL));
     assert(textPosition("On", FONT_MEDIUM_LOCAL));
@@ -984,20 +998,30 @@ void checkLocationControls()
     failShareSave = false;
     select();
     draw(Page::Reply);
-    assert(sharing);
+    assert(sharing && findingChanges == std::vector<bool>{true});
+#ifndef CONTROLLER_ONLY
+    const auto earlyFix = textPosition("GPS fix 4s old", FONT_SMALL_LOCAL);
+    assert(earlyFix && earlyFix->x > 300 && earlyFix->y < 27);
+#endif
     select();
     draw(Page::ShareLocation);
     assert(snapshot.selected == 1 && snapshot.sharing);
     input(INPUT_BROKER_CANCEL);
     input(INPUT_BROKER_BACK);
     draw(Page::Chat);
+    assert((findingChanges == std::vector<bool>{true, false}));
 
     type("Waiting by the gate");
+    draw(Page::Compose);
+    assert((findingChanges == std::vector<bool>{true, false, true}));
+    ui::setScreenAwake(false);
+    ui::setScreenAwake(true);
+    assert((findingChanges == std::vector<bool>{true, false, true, false, true}));
     select();
     draw(Page::Confirm);
-    assert(snapshot.location == LocationStatus::Ready);
+    assert(snapshot.location == LocationStatus::Ready && snapshot.gpsFixAgeMs == 4062 && findingChanges.size() == 5);
 #ifndef CONTROLLER_ONLY
-    const auto status = textPosition("Private location ready", FONT_SMALL_LOCAL);
+    const auto status = textPosition("GPS fix 4s old", FONT_SMALL_LOCAL);
     assert(status && status->x < 235 && status->y > 176);
 #endif
     next();
@@ -1010,28 +1034,73 @@ void checkLocationControls()
     draw(Page::Chat);
     assert(attachments == 1 && snapshot.messages.back().packetId == attachedToText);
     assert(snapshot.messages.back().location == LocationStatus::Queued);
+    assert(radioQueries == std::vector<uint32_t>{attachedToText} && !findingChanges.back());
 #ifndef CONTROLLER_ONLY
-    assert(textPosition("Private location queued", FONT_SMALL_LOCAL));
+    assert(textPosition("Location queued for radio", FONT_SMALL_LOCAL));
 #endif
+    ui::onDelivery(attachedToText, true);
+    draw(Page::Chat);
+    assert(snapshot.messages.back().delivery == Delivery::Relayed && snapshot.messages.back().location == LocationStatus::Queued);
+    radioStatuses.at(attachedToText) = location::ShareStatus::Transmitted;
+    draw(Page::Chat);
+    assert(snapshot.messages.back().location == LocationStatus::Transmitted);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Text relayed on mesh", FONT_SMALL_LOCAL));
+    assert(textPosition("Location sent over radio", FONT_SMALL_LOCAL));
+#endif
+    const auto queriesAfterTransmit = radioQueries.size();
+    draw(Page::Chat);
+    assert(radioQueries.size() == queriesAfterTransmit);
 
     select();
     select();
+    draw(Page::Quick);
+    assert(findingChanges.back());
     select();
     draw(Page::Confirm);
     previewStatus = location::ShareStatus::NoFix;
     draw(Page::Confirm);
-    assert(snapshot.location == LocationStatus::NoFix);
+    assert(snapshot.location == LocationStatus::NoFix && snapshot.gpsFixAgeMs == UINT32_MAX);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Looking for GPS", FONT_SMALL_LOCAL));
+#endif
     previewStatus = location::ShareStatus::Stale;
     draw(Page::Confirm);
     assert(snapshot.location == LocationStatus::Stale);
     previewStatus = location::ShareStatus::Blocked;
     draw(Page::Confirm);
     assert(snapshot.location == LocationStatus::Blocked);
+    previewStatus = location::ShareStatus::GpsDisabled;
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::GpsDisabled);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("GPS disabled", FONT_SMALL_LOCAL));
+#endif
     sentStatus = location::ShareStatus::NoFix;
     next();
     select();
     draw(Page::Chat);
     assert(attachments == 2 && snapshot.messages.back().location == LocationStatus::NoFix);
+    assert(radioQueries.size() == queriesAfterTransmit && !findingChanges.back());
+
+    sentStatus = location::ShareStatus::Queued;
+    for (const auto outcome : {location::ShareStatus::TxFailed, location::ShareStatus::TxUnconfirmed}) {
+        type("On the way");
+        select();
+        draw(Page::Confirm);
+        next();
+        select();
+        draw(Page::Chat);
+        assert(snapshot.messages.back().location == LocationStatus::Queued);
+        radioStatuses.at(attachedToText) = outcome;
+        draw(Page::Chat);
+        const auto expected = outcome == location::ShareStatus::TxFailed ? LocationStatus::TxFailed : LocationStatus::TxUnconfirmed;
+        assert(snapshot.messages.back().location == expected);
+#ifndef CONTROLLER_ONLY
+        const auto label = outcome == location::ShareStatus::TxFailed ? "Location radio send failed" : "Location radio send unconfirmed";
+        assert(textPosition(label, FONT_SMALL_LOCAL));
+#endif
+    }
 
     select();
     next(4);
@@ -1048,11 +1117,12 @@ void checkLocationControls()
     next();
     select();
     draw(Page::Chat);
-    assert(attachments == 2 && snapshot.messages.back().location == LocationStatus::Off);
+    assert(attachments == 4 && snapshot.messages.back().location == LocationStatus::Off && !findingChanges.back());
 }
 
 void checkFindFamily()
 {
+    findingChanges.clear();
     freshChat();
     select();
     next(3);

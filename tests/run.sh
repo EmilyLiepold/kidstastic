@@ -64,6 +64,10 @@ python3 "$tests/router/extract.py" "$firmware" > selected-methods.inc
 "$cxx" "${flags[@]}" -I "$scratch" "$tests/router/check.cpp" -o router
 ./router
 
+python3 "$tests/radio-result/extract.py" "$firmware" > radio-methods.inc
+"$cxx" "${flags[@]}" -I "$scratch" "$tests/radio-result/check.cpp" -o radio-result
+./radio-result
+
 tone="$(sed -n 's/.*familyRingtone\[\] = "\([^"]*\)";/\1/p' "$source/modules/ExternalNotificationModule.cpp")"
 test -n "$tone"
 "$cxx" "${flags[@]}" -I "$tests/alerts/include" -I "$audio" "-DFAMILY_TONE=\"$tone\"" \

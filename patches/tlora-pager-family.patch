@@ -1197,10 +1197,10 @@ index 0000000000000000000000000000000000000000..c4efa3fc932dcbb237e7e83028d88872
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..76400e8c5e474df7e371354185be9f4dbc930d3b
+index 0000000000000000000000000000000000000000..79a6c92d038781465b5838e8bc0761074ef60e04
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.cpp
-@@ -0,0 +1,819 @@
+@@ -0,0 +1,860 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -1653,11 +1653,11 @@ index 0000000000000000000000000000000000000000..76400e8c5e474df7e371354185be9f4d
 +{
 +    switch (delivery) {
 +    case Delivery::Pending:
-+        return u"Waiting for relay";
++        return u"Text waiting for relay";
 +    case Delivery::Relayed:
-+        return u"Relayed on the mesh";
++        return u"Text relayed on mesh";
 +    case Delivery::Unconfirmed:
-+        return u"Relay unconfirmed";
++        return u"Text relay unconfirmed";
 +    default:
 +        return {};
 +    }
@@ -1667,17 +1667,25 @@ index 0000000000000000000000000000000000000000..76400e8c5e474df7e371354185be9f4d
 +{
 +    switch (status) {
 +    case LocationStatus::Ready:
-+        return u"Private location ready";
++        return u"GPS fix ready";
 +    case LocationStatus::Queued:
-+        return u"Private location queued";
++        return u"Location queued for radio";
 +    case LocationStatus::NoFix:
-+        return u"No GPS fix";
++        return u"Location skipped: no fix";
 +    case LocationStatus::Stale:
-+        return u"GPS fix stale";
++        return u"Location skipped: stale fix";
 +    case LocationStatus::Blocked:
 +        return u"Location blocked";
 +    case LocationStatus::QueueFailed:
 +        return u"Location could not queue";
++    case LocationStatus::GpsDisabled:
++        return u"Location skipped: GPS off";
++    case LocationStatus::Transmitted:
++        return u"Location sent over radio";
++    case LocationStatus::TxFailed:
++        return u"Location radio send failed";
++    case LocationStatus::TxUnconfirmed:
++        return u"Location radio send unconfirmed";
 +    default:
 +        return u"Location off";
 +    }
@@ -1685,9 +1693,38 @@ index 0000000000000000000000000000000000000000..76400e8c5e474df7e371354185be9f4d
 +
 +Ink locationInk(LocationStatus status)
 +{
-+    if (status == LocationStatus::Ready || status == LocationStatus::Queued)
++    if (status == LocationStatus::Ready || status == LocationStatus::Transmitted)
 +        return primary;
-+    return status == LocationStatus::Off ? secondary : caution;
++    return status == LocationStatus::Off || status == LocationStatus::Queued || status == LocationStatus::NoFix ? secondary
++                                                                                                              : caution;
++}
++
++std::u16string locationPreview(const Frame &frame)
++{
++    if (frame.location == LocationStatus::NoFix)
++        return u"Looking for GPS";
++    if (frame.location == LocationStatus::Stale)
++        return u"GPS fix stale";
++    if (frame.location == LocationStatus::GpsDisabled)
++        return u"GPS disabled";
++    if (frame.location == LocationStatus::Ready && frame.gpsFixAgeMs != UINT32_MAX) {
++        const uint32_t seconds = frame.gpsFixAgeMs / 1000;
++        char age[28];
++        if (seconds < 60)
++            std::snprintf(age, sizeof(age), "GPS fix %lus old", static_cast<unsigned long>(seconds));
++        else
++            std::snprintf(age, sizeof(age), "GPS fix %lum old", static_cast<unsigned long>(seconds / 60));
++        return displayText(age);
++    }
++    return std::u16string(locationText(frame.location));
++}
++
++void paintLocationPreview(Canvas &canvas, const Frame &frame)
++{
++    if (frame.location == LocationStatus::Off)
++        return;
++    const auto status = locationPreview(frame);
++    canvas.text(screenWidth - margin - textWidth(small, status), 7, status, small, locationInk(frame.location));
 +}
 +
 +Bubble measureBubble(ChatMessage &message)
@@ -1810,6 +1847,7 @@ index 0000000000000000000000000000000000000000..76400e8c5e474df7e371354185be9f4d
 +void paintReply(Canvas &canvas, const Frame &frame)
 +{
 +    titleBar(canvas, u"Reply");
++    paintLocationPreview(canvas, frame);
 +    constexpr std::u16string_view options[]{u"Quick reply", u"Write a message", u"Notifications", u"Find Family",
 +                                           u"Share location on send"};
 +    constexpr int count = static_cast<int>(ReplyOption::Count);
@@ -1829,6 +1867,7 @@ index 0000000000000000000000000000000000000000..76400e8c5e474df7e371354185be9f4d
 +void paintQuick(Canvas &canvas, const Frame &frame)
 +{
 +    titleBar(canvas, u"Quick reply");
++    paintLocationPreview(canvas, frame);
 +    if (frame.presets.empty()) {
 +        canvas.text(margin, 54, u"No quick replies yet", medium, foreground);
 +        canvas.text(margin, 84, u"Add canned messages in the Meshtastic app.", small, secondary);
@@ -1848,6 +1887,7 @@ index 0000000000000000000000000000000000000000..76400e8c5e474df7e371354185be9f4d
 +void paintCompose(Canvas &canvas, const Frame &frame)
 +{
 +    titleBar(canvas, u"Write a message");
++    paintLocationPreview(canvas, frame);
 +    canvas.rounded(margin, bodyTop, screenWidth - 2 * margin, bodyBottom - bodyTop, 7, outgoingEdge);
 +    canvas.rounded(margin + 1, bodyTop + 1, screenWidth - 2 * margin - 2, bodyBottom - bodyTop - 2, 6, surface);
 +    if (frame.draft.empty()) {
@@ -1903,7 +1943,7 @@ index 0000000000000000000000000000000000000000..76400e8c5e474df7e371354185be9f4d
 +    if (frame.sendFailed)
 +        canvas.text(noticeLeft + 7, footerTop + 16, u"Could not send", small, caution);
 +    else
-+        canvas.text(noticeLeft + 7, footerTop + 16, locationText(frame.location), small, locationInk(frame.location));
++        canvas.text(noticeLeft + 7, footerTop + 16, locationPreview(frame), small, locationInk(frame.location));
 +    button(canvas, 236, footerTop + 7, 106, 33, u"Go back", frame.selected == 0);
 +    button(canvas, 353, footerTop + 7, 111, 33, u"Send", frame.selected == 1);
 +}
@@ -1963,6 +2003,7 @@ index 0000000000000000000000000000000000000000..76400e8c5e474df7e371354185be9f4d
 +void paintShareLocation(Canvas &canvas, const Frame &frame)
 +{
 +    titleBar(canvas, u"Share location on send");
++    paintLocationPreview(canvas, frame);
 +    menuRow(canvas, 0, u"Off", frame.selected == 0, !frame.shareLocation);
 +    menuRow(canvas, 1, u"On", frame.selected == 1, frame.shareLocation);
 +    canvas.text(margin, 108, u"A fresh GPS fix goes only to Family when you send a message.", small, secondary);
@@ -2022,10 +2063,10 @@ index 0000000000000000000000000000000000000000..76400e8c5e474df7e371354185be9f4d
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.h b/src/graphics/PagerFamilyChatView.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..ec965804d6f4a430bdb1d829d694b048b840ec6f
+index 0000000000000000000000000000000000000000..c0a9a6069db2656d24b090d8c5422b0d93c111e6
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.h
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,67 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2045,7 +2086,7 @@ index 0000000000000000000000000000000000000000..ec965804d6f4a430bdb1d829d694b048
 +
 +enum class Page { Setup, Chat, Reply, Quick, Compose, Confirm, Notifications, FindFamily, ShareLocation };
 +enum class Delivery { None, Pending, Relayed, Unconfirmed };
-+enum class LocationStatus { Off, Ready, Queued, NoFix, Stale, Blocked, QueueFailed };
++enum class LocationStatus { Off, Ready, Queued, NoFix, Stale, Blocked, QueueFailed, GpsDisabled, Transmitted, TxFailed, TxUnconfirmed };
 +enum class ReplyOption { Quick, Compose, Notifications, FindFamily, ShareLocation, Count };
 +
 +struct LocationRow {
@@ -2084,6 +2125,7 @@ index 0000000000000000000000000000000000000000..ec965804d6f4a430bdb1d829d694b048
 +    LocationStatus location = LocationStatus::Off;
 +    const std::vector<LocationRow> *locations = nullptr;
 +    bool ownLocationFresh = false;
++    uint32_t gpsFixAgeMs = UINT32_MAX;
 +};
 +
 +// Chat layout records each measured bubble's height including its gap and returns the maximum scroll offset.
@@ -2094,10 +2136,10 @@ index 0000000000000000000000000000000000000000..ec965804d6f4a430bdb1d829d694b048
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..a9f6bc28ecc6bc37dff8c42ec8423cf92af90543
+index 0000000000000000000000000000000000000000..ac995f7b8eae4ac2e20e4867543e53ba1ff1c07f
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,667 @@
+@@ -0,0 +1,700 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2175,13 +2217,20 @@ index 0000000000000000000000000000000000000000..a9f6bc28ecc6bc37dff8c42ec8423cf9
 +int familyChannel = -1;
 +uint32_t familyFingerprint = 0;
 +bool screenAwake = true;
-+bool finding = false;
++bool samplingGps = false;
 +
-+void updateFinding()
++bool isLocationPreparation(Page page)
 +{
-+    const bool requested = screenAwake && view.page == Page::FindFamily;
-+    if (requested != finding) {
-+        finding = requested;
++    return page == Page::Reply || page == Page::Quick || page == Page::Compose || page == Page::Confirm ||
++           page == Page::ShareLocation;
++}
++
++void updateGpsSampling()
++{
++    const bool requested =
++        screenAwake && (view.page == Page::FindFamily || (isLocationPreparation(view.page) && PagerFamilyLocation::shareEnabled()));
++    if (requested != samplingGps) {
++        samplingGps = requested;
 +        PagerFamilyLocation::setFinding(requested);
 +    }
 +}
@@ -2198,7 +2247,7 @@ index 0000000000000000000000000000000000000000..a9f6bc28ecc6bc37dff8c42ec8423cf9
 +    messages.clear();
 +    pendingSends.clear();
 +    view = {};
-+    updateFinding();
++    updateGpsSampling();
 +    return true;
 +}
 +
@@ -2317,10 +2366,32 @@ index 0000000000000000000000000000000000000000..a9f6bc28ecc6bc37dff8c42ec8423cf9
 +        return LocationStatus::Blocked;
 +    case Status::QueueFailed:
 +        return LocationStatus::QueueFailed;
++    case Status::GpsDisabled:
++        return LocationStatus::GpsDisabled;
++    case Status::Transmitted:
++        return LocationStatus::Transmitted;
++    case Status::TxFailed:
++        return LocationStatus::TxFailed;
++    case Status::TxUnconfirmed:
++        return LocationStatus::TxUnconfirmed;
 +    case Status::Off:
 +        return LocationStatus::Off;
 +    }
 +    return LocationStatus::Blocked;
++}
++
++void refreshLocationTransmissions()
++{
++    using Status = PagerFamilyLocation::ShareStatus;
++    for (auto &message : messages) {
++        if (message.location != LocationStatus::Queued)
++            continue;
++        const auto status = PagerFamilyLocation::transmissionStatus(message.packetId);
++        if (status == Status::Transmitted || status == Status::TxFailed)
++            message.location = locationStatus(status);
++        else if (status != Status::Queued)
++            message.location = LocationStatus::TxUnconfirmed;
++    }
 +}
 +
 +std::string formatAge(uint32_t seconds, bool stale)
@@ -2657,13 +2728,13 @@ index 0000000000000000000000000000000000000000..a9f6bc28ecc6bc37dff8c42ec8423cf9
 +    view.scrollY = maxScrollY;
 +    view.maxScrollY = maxScrollY;
 +    view.layoutPending = layoutPending;
-+    updateFinding();
++    updateGpsSampling();
 +}
 +
 +void setScreenAwake(bool awake)
 +{
 +    screenAwake = awake;
-+    updateFinding();
++    updateGpsSampling();
 +}
 +
 +bool handleInputEvent(const InputEvent &event)
@@ -2702,7 +2773,7 @@ index 0000000000000000000000000000000000000000..a9f6bc28ecc6bc37dff8c42ec8423cf9
 +    case Page::Setup:
 +        break;
 +    }
-+    updateFinding();
++    updateGpsSampling();
 +    return true;
 +}
 +
@@ -2710,6 +2781,7 @@ index 0000000000000000000000000000000000000000..a9f6bc28ecc6bc37dff8c42ec8423cf9
 +{
 +    syncChannel();
 +    expirePendingSends();
++    refreshLocationTransmissions();
 +
 +    const auto page = channelAvailable() ? view.page : Page::Setup;
 +    const auto presets = page == Page::Quick ? loadPresets() : std::vector<std::string>();
@@ -2722,6 +2794,9 @@ index 0000000000000000000000000000000000000000..a9f6bc28ecc6bc37dff8c42ec8423cf9
 +        view.locationOffset = std::min(view.locationOffset, view.maximumLocationOffset);
 +    }
 +    const int battery = powerStatus && powerStatus->getHasBattery() ? powerStatus->getBatteryChargePercent() : -1;
++    uint32_t gpsFixAgeMs = UINT32_MAX;
++    const auto location = isLocationPreparation(page) ? locationStatus(PagerFamilyLocation::preview(familyChannel, &gpsFixAgeMs))
++                                                      : LocationStatus::Off;
 +    const PagerFamilyChatView::Frame frame{page,
 +                                         messages,
 +                                         presets,
@@ -2737,10 +2812,10 @@ index 0000000000000000000000000000000000000000..a9f6bc28ecc6bc37dff8c42ec8423cf9
 +                                         battery <= 100 ? battery : -1,
 +                                         powerStatus && powerStatus->getIsCharging(),
 +                                         page == Page::ShareLocation && PagerFamilyLocation::shareEnabled(),
-+                                         page == Page::Confirm ? locationStatus(PagerFamilyLocation::preview(familyChannel))
-+                                                               : LocationStatus::Off,
++                                         location,
 +                                         &locations,
-+                                         ownFresh};
++                                         ownFresh,
++                                         gpsFixAgeMs};
 +    const int maxScrollY = PagerFamilyChatView::drawFrame(display, x, y, frame);
 +    if (page == Page::Confirm && !frame.showStockOverlay)
 +        view.confirmShown = true;
@@ -2817,16 +2892,20 @@ index a1a9f2c5694897f074ef303882566668e199d2df..85a839bd493e3d63599222283519b5e4
              }
 diff --git a/src/gps/FamilyGpsFix.h b/src/gps/FamilyGpsFix.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..795f6f7b3f0bf8066703408b63b9195cb05864ef
+index 0000000000000000000000000000000000000000..1401f3fb17bb18e5ff949a91bc55a466053cfea6
 --- /dev/null
 +++ b/src/gps/FamilyGpsFix.h
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,140 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
 +
 +#include <cstdint>
 +#include <limits>
++
++enum class FamilyGpsAvailability { Disabled, Searching, Ready };
++
++inline constexpr uint32_t FAMILY_GPS_NO_SAMPLE_AGE_MS = std::numeric_limits<uint32_t>::max();
 +
 +// TinyGPSPlus's fix flag is sticky in the pinned fork. Check the actual RMC fields independently.
 +class FamilyRmcStatus
@@ -2914,9 +2993,22 @@ index 0000000000000000000000000000000000000000..795f6f7b3f0bf8066703408b63b9195c
 +
 +    void invalidate() { valid = false; }
 +
++    FamilyGpsAvailability availability(uint64_t nowMs, bool enabled, uint32_t *ageMs = nullptr) const
++    {
++        const bool sampled = utc != 0 && nowMs >= acquiredMs;
++        const uint64_t age = sampled ? nowMs - acquiredMs : FAMILY_GPS_NO_SAMPLE_AGE_MS;
++        if (ageMs) {
++            constexpr uint32_t maxKnownAge = FAMILY_GPS_NO_SAMPLE_AGE_MS - 1;
++            *ageMs = sampled ? static_cast<uint32_t>(age > maxKnownAge ? maxKnownAge : age) : FAMILY_GPS_NO_SAMPLE_AGE_MS;
++        }
++        if (!enabled)
++            return FamilyGpsAvailability::Disabled;
++        return valid && age <= MAX_AGE_MS ? FamilyGpsAvailability::Ready : FamilyGpsAvailability::Searching;
++    }
++
 +    bool get(uint64_t nowMs, bool enabled, int32_t &latitudeI, int32_t &longitudeI, uint32_t &unixTime, bool *stale) const
 +    {
-+        const bool fresh = enabled && valid && nowMs >= acquiredMs && nowMs - acquiredMs <= MAX_AGE_MS;
++        const bool fresh = availability(nowMs, enabled) == FamilyGpsAvailability::Ready;
 +        if (stale)
 +            *stale = utc != 0 && !fresh;
 +        if (!fresh)
@@ -2945,7 +3037,7 @@ index 0000000000000000000000000000000000000000..795f6f7b3f0bf8066703408b63b9195c
 +
 +#endif
 diff --git a/src/gps/GPS.cpp b/src/gps/GPS.cpp
-index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80fcac5c32 100644
+index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f46d6421d7 100644
 --- a/src/gps/GPS.cpp
 +++ b/src/gps/GPS.cpp
 @@ -2,6 +2,10 @@
@@ -2959,18 +3051,19 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
  #if !MESHTASTIC_EXCLUDE_GPS
  #include "Default.h"
  #include "GPS.h"
-@@ -21,6 +25,10 @@
+@@ -21,6 +25,11 @@
  #include "cas.h"
  #include "ubx.h"
  
 +#ifdef PAGER_FAMILY_UI
++#include "concurrency/LockGuard.h"
 +#include <esp_timer.h>
 +#endif
 +
  #ifdef ARCH_PORTDUINO
  #include "PortduinoGlue.h"
  #include "meshUtils.h"
-@@ -54,6 +62,41 @@ HardwareSerial *GPS::_serial_gps = nullptr;
+@@ -54,6 +63,61 @@ HardwareSerial *GPS::_serial_gps = nullptr;
  
  std::unique_ptr<GPS> gps = nullptr;
  
@@ -2980,6 +3073,11 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
 +    return static_cast<uint64_t>(esp_timer_get_time()) / 1000;
 +}
 +
++static bool familyGpsEnabled()
++{
++    return config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED;
++}
++
 +bool getFamilyGpsFix(int32_t &latitudeI, int32_t &longitudeI, uint32_t &unixTime, bool *stale)
 +{
 +    if (!gps) {
@@ -2987,32 +3085,47 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
 +            *stale = false;
 +        return false;
 +    }
-+    const bool enabled = config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED;
-+    return gps->familyFix.get(familyGpsMonotonicMs(), enabled, latitudeI, longitudeI, unixTime, stale);
++    concurrency::LockGuard guard(&gps->familyFixLock);
++    return gps->familyFix.get(familyGpsMonotonicMs(), familyGpsEnabled(), latitudeI, longitudeI, unixTime, stale);
++}
++
++FamilyGpsAvailability getFamilyGpsAvailability(uint32_t *ageMs)
++{
++    if (!gps) {
++        if (ageMs)
++            *ageMs = FAMILY_GPS_NO_SAMPLE_AGE_MS;
++        return FamilyGpsAvailability::Disabled;
++    }
++    concurrency::LockGuard guard(&gps->familyFixLock);
++    return gps->familyFix.availability(familyGpsMonotonicMs(), familyGpsEnabled(), ageMs);
 +}
 +
 +uint32_t getFamilyGpsTime()
 +{
-+    return gps ? gps->familyFix.time(familyGpsMonotonicMs()) : 0;
++    if (!gps)
++        return 0;
++    concurrency::LockGuard guard(&gps->familyFixLock);
++    return gps->familyFix.time(familyGpsMonotonicMs());
 +}
 +
 +void setFamilyGpsTracking(bool tracking)
 +{
-+    if (!gps || gps->familyTracking == tracking)
-+        return;
-+    gps->familyTracking = tracking;
-+    if (tracking && config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED) {
-+        if (gps->powerState != GPS_ACTIVE)
-+            gps->up();
-+        gps->setIntervalFromNow(0);
-+    }
++    if (gps && gps->familyTrackingRequested.exchange(tracking) != tracking)
++        concurrency::mainDelay.interrupt();
++}
++
++long GPS::tillRun(unsigned long time)
++{
++    if (enabled && familyGpsEnabled() && familyTrackingRequested.load() != familyTracking)
++        return 0;
++    return concurrency::OSThread::tillRun(time);
 +}
 +#endif
 +
  static GPSUpdateScheduling scheduling;
  
  /// Multiple GPS instances might use the same serial port (in sequence), but we can
-@@ -1081,9 +1124,11 @@ void GPS::publishUpdate()
+@@ -1081,14 +1145,23 @@ void GPS::publishUpdate()
          // Notify any status instances that are observing us
          const meshtastic::GPSStatus status = meshtastic::GPSStatus(hasValidLocation, isConnected(), isPowerSaving(), p);
          newStatus.notifyObservers(&status);
@@ -3024,15 +3137,24 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
      }
  }
  
-@@ -1134,7 +1179,14 @@ int32_t GPS::runOnce()
+ int32_t GPS::runOnce()
+ {
++#ifdef PAGER_FAMILY_UI
++    const bool tracking = familyGpsEnabled() && familyTrackingRequested.load();
++    familyTracking = tracking;
++    const bool fixedPosition = false;
++    if (GPSInitFinished && !familyGpsEnabled())
++        return disable();
++#endif
+     if (!GPSInitFinished) {
+         if (!_serial_gps || config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT) {
+             LOG_INFO("GPS set to not-present. Skip probe");
+@@ -1134,7 +1207,11 @@ int32_t GPS::runOnce()
      }
  
      // If we're due for an update, wake the GPS
 -    if (!config.position.fixed_position && powerState != GPS_ACTIVE && scheduling.isUpdateDue())
-+#ifdef PAGER_FAMILY_UI
-+    const bool tracking = familyTracking && config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED;
-+    const bool fixedPosition = false;
-+#else
++#ifndef PAGER_FAMILY_UI
 +    const bool tracking = false;
 +    const bool fixedPosition = config.position.fixed_position;
 +#endif
@@ -3040,7 +3162,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
          up();
  
      // quality of the previous fix. We set it to 0 when we go down, so it's a way
-@@ -1158,7 +1210,7 @@ int32_t GPS::runOnce()
+@@ -1158,7 +1235,7 @@ int32_t GPS::runOnce()
                  LOG_DEBUG("hasValidLocation RISING EDGE");
              }
  #endif
@@ -3049,7 +3171,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
                  hasValidLocation = true;
                  shouldPublish = true;
              } else if (!hasValidLocation || prev_fixQual == 0 || (fixHoldEnds + GPS_THREAD_INTERVAL) < millis()) {
-@@ -1174,7 +1226,7 @@ int32_t GPS::runOnce()
+@@ -1174,7 +1251,7 @@ int32_t GPS::runOnce()
              }
          }
  
@@ -3058,7 +3180,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
          if (tooLong && !gotLoc) {
              LOG_WARN("Couldn't publish a valid location: didn't get a GPS lock in time");
              // we didn't get a location during this ack window, therefore declare loss of lock
-@@ -1189,7 +1241,7 @@ int32_t GPS::runOnce()
+@@ -1189,7 +1266,7 @@ int32_t GPS::runOnce()
          }
  
          // Hold has expired , Search time has expired, we got a time only, or we never needed to hold.
@@ -3067,7 +3189,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
          if (shouldPublish || tooLong || holdExpired) {
              if (gotTime && hasValidLocation) {
                  shouldPublish = true;
-@@ -1212,7 +1264,7 @@ int32_t GPS::runOnce()
+@@ -1212,7 +1289,7 @@ int32_t GPS::runOnce()
      }
      // ===================== end GPS_ACTIVE state ========================
  
@@ -3076,7 +3198,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
          return disable(); // This should trigger when we have a fixed position, and get that first position
  
      // 9600bps is approx 1 byte per msec, so considering our buffer size we never need to wake more often than 200ms
-@@ -1533,9 +1585,12 @@ GnssModel_t GPS::getProbeResponse(unsigned long timeout, const std::vector<ChipI
+@@ -1533,9 +1610,12 @@ GnssModel_t GPS::getProbeResponse(unsigned long timeout, const std::vector<ChipI
  
  std::unique_ptr<GPS> GPS::createGps()
  {
@@ -3090,7 +3212,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
  
  #if defined(GPS_RX_PIN)
      if (!_rx_gpio)
-@@ -1545,6 +1600,8 @@ std::unique_ptr<GPS> GPS::createGps()
+@@ -1545,6 +1625,8 @@ std::unique_ptr<GPS> GPS::createGps()
      if (!_tx_gpio)
          _tx_gpio = GPS_TX_PIN;
  #endif
@@ -3099,7 +3221,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
  #if defined(PIN_GPS_EN)
      if (!_en_gpio)
          _en_gpio = PIN_GPS_EN;
-@@ -1651,6 +1708,57 @@ static int32_t toDegInt(RawDegrees d)
+@@ -1651,6 +1733,58 @@ static int32_t toDegInt(RawDegrees d)
      return r;
  }
  
@@ -3131,6 +3253,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
 +    const bool validDate = month >= 1 && month <= 12 && utc.tm_mday >= 1 &&
 +                           utc.tm_mday <= daysPerMonth[month - 1] + (month == 2 && leapYear);
 +    const bool validTime = utc.tm_hour < 24 && utc.tm_min < 60 && utc.tm_sec <= 60;
++    concurrency::LockGuard guard(&familyFixLock);
 +    if (!familyRmc.valid() || !dated || !timed || !located || !valid || !validDate || !validTime ||
 +        location.lat.deg > 90 || location.lng.deg > 180 ||
 +        (location.lat.deg == 90 && location.lat.billionths != 0) ||
@@ -3157,12 +3280,13 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
  /**
   * Perform any processing that should be done only while the GPS is awake and looking for a fix.
   * Override this method to check for new locations
-@@ -1696,6 +1804,12 @@ The Unix epoch (or Unix time or POSIX time or Unix timestamp) is the number of s
+@@ -1696,6 +1830,13 @@ The Unix epoch (or Unix time or POSIX time or Unix timestamp) is the number of s
   */
  bool GPS::lookForLocation()
  {
 +#ifdef PAGER_FAMILY_UI
 +    fixQual = reader.fixQuality();
++    concurrency::LockGuard guard(&familyFixLock);
 +    const bool updated = familyFixUpdated;
 +    familyFixUpdated = false;
 +    return updated;
@@ -3170,7 +3294,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
      // By default, TinyGPS++ does not parse GPGSA lines, which give us
      //   the 2D/3D fixType (see NMEAGPS.h)
      // At a minimum, use the fixQuality indicator in GPGGA (FIXME?)
-@@ -1825,6 +1939,7 @@ bool GPS::lookForLocation()
+@@ -1825,6 +1966,7 @@ bool GPS::lookForLocation()
      }
  
      return true;
@@ -3178,7 +3302,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
  }
  
  bool GPS::hasLock()
-@@ -1870,7 +1985,15 @@ bool GPS::whileActive()
+@@ -1870,7 +2012,15 @@ bool GPS::whileActive()
  #ifdef GPS_DEBUG
          debugmsg += vformat("%c", (c >= 32 && c <= 126) ? c : '.');
  #endif
@@ -3195,29 +3319,36 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..89fcd4bb676c75b34a9ea2decfcc3d80
          if (charsInBuf > sizeof(UBXscratch) - 10 || c == '\r') {
              if (strnstr((char *)UBXscratch, "$GPTXT,01,01,02,u-blox ag - www.u-blox.com*50", charsInBuf)) {
                  rebootsSeen++;
-@@ -1901,6 +2024,10 @@ void GPS::enable()
+@@ -1901,6 +2051,13 @@ void GPS::enable()
  
  int32_t GPS::disable()
  {
 +#ifdef PAGER_FAMILY_UI
-+    familyFix.invalidate();
-+    familyFixUpdated = false;
++    {
++        concurrency::LockGuard guard(&familyFixLock);
++        familyFix.invalidate();
++        familyFixUpdated = false;
++    }
 +#endif
      enabled = false;
      setInterval(INT32_MAX);
      setPowerState(GPS_OFF);
 diff --git a/src/gps/GPS.h b/src/gps/GPS.h
-index 6da558b81c5858d3d5457a2d2a826979806baf2d..259bb56d9a0cf99af69966f225cd3e37eb9d9cb4 100644
+index 6da558b81c5858d3d5457a2d2a826979806baf2d..3bc5eccaebc7056ef72241d3a2ce3715b5255842 100644
 --- a/src/gps/GPS.h
 +++ b/src/gps/GPS.h
-@@ -13,6 +13,14 @@
+@@ -13,6 +13,18 @@
  #include "input/UpDownInterruptImpl1.h"
  #include "modules/PositionModule.h"
  
 +#ifdef PAGER_FAMILY_UI
++#include "concurrency/Lock.h"
 +#include "gps/FamilyGpsFix.h"
++#include <atomic>
 +
 +bool getFamilyGpsFix(int32_t &latitudeI, int32_t &longitudeI, uint32_t &unixTime, bool *stale = nullptr);
++// Returns the age of the last accepted sample, or FAMILY_GPS_NO_SAMPLE_AGE_MS before the first fix.
++FamilyGpsAvailability getFamilyGpsAvailability(uint32_t *ageMs = nullptr);
 +uint32_t getFamilyGpsTime();
 +void setFamilyGpsTracking(bool tracking);
 +#endif
@@ -3225,18 +3356,22 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..259bb56d9a0cf99af69966f225cd3e37
  // Allow defining the polarity of the ENABLE output.  default is active high
  #ifndef GPS_EN_ACTIVE
  #define GPS_EN_ACTIVE 1
-@@ -131,6 +139,18 @@ class GPS : private concurrency::OSThread
+@@ -131,6 +143,22 @@ class GPS : private concurrency::OSThread
    private:
      GPS() : concurrency::OSThread("GPS") {}
  
 +#ifdef PAGER_FAMILY_UI
++    long tillRun(unsigned long time) override;
 +    void captureFamilyGpsSentence();
++    concurrency::Lock familyFixLock;
 +    FamilyGpsFix familyFix;
 +    FamilyRmcStatus familyRmc;
++    std::atomic<bool> familyTrackingRequested{false};
 +    bool familyFixUpdated = false;
 +    bool familyTracking = false;
 +
 +    friend bool getFamilyGpsFix(int32_t &, int32_t &, uint32_t &, bool *);
++    friend FamilyGpsAvailability getFamilyGpsAvailability(uint32_t *);
 +    friend uint32_t getFamilyGpsTime();
 +    friend void setFamilyGpsTracking(bool);
 +#endif
@@ -3246,10 +3381,10 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..259bb56d9a0cf99af69966f225cd3e37
  
 diff --git a/src/graphics/PagerFamilyLocation.cpp b/src/graphics/PagerFamilyLocation.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119ad4240420
+index 0000000000000000000000000000000000000000..2b5273d0cc86bee17b26ead332baf92aba302b1c
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.cpp
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,450 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -3278,6 +3413,7 @@ index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119a
 +constexpr size_t bodySize = sizeof(magic) + std::tuple_size<Data::Payload>::value;
 +constexpr size_t tagSize = 16;
 +constexpr size_t recordSize = bodySize + tagSize;
++constexpr uint64_t RADIO_STATUS_TIMEOUT_MS = 120000;
 +
 +struct Channel {
 +    int index = -1;
@@ -3288,6 +3424,13 @@ index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119a
 +struct TextBinding {
 +    uint32_t id = 0;
 +    uint64_t scope = 0;
++};
++
++struct Transmission {
++    uint32_t textId = 0;
++    uint32_t recordId = 0;
++    uint64_t queuedAtMs = 0;
++    ShareStatus status = ShareStatus::Queued;
 +};
 +
 +concurrency::Lock &stateLock()
@@ -3302,6 +3445,8 @@ index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119a
 +std::array<TextBinding, 4> textBindings{};
 +size_t nextBinding = 0;
 +TextBinding pendingRecord;
++std::array<Transmission, 12> transmissions{};
++size_t nextTransmission = 0;
 +bool preferenceLoaded = false;
 +bool share = false;
 +uint64_t consentGeneration = 0;
@@ -3364,6 +3509,8 @@ index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119a
 +            ++generation;
 +        textBindings = {};
 +        pendingRecord = {};
++        transmissions = {};
++        nextTransmission = 0;
 +        cache.setScope(candidate.index >= 0 ? generation : 0);
 +    }
 +    return activeChannel.index >= 0 ? generation : 0;
@@ -3382,13 +3529,40 @@ index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119a
 +    return share;
 +}
 +
-+Data::Clock clock()
++uint64_t monotonicMs()
 +{
-+    return {getFamilyGpsTime(), static_cast<uint64_t>(esp_timer_get_time()) / 1000};
++    return static_cast<uint64_t>(esp_timer_get_time()) / 1000;
 +}
 +
-+ShareStatus ownFix(Data::Position &position)
++bool waitingForRadio(const Transmission &entry, uint64_t now)
 +{
++    return entry.recordId && entry.status == ShareStatus::Queued && now - entry.queuedAtMs < RADIO_STATUS_TIMEOUT_MS;
++}
++
++bool trackTransmission(uint32_t textId, uint32_t recordId)
++{
++    const auto now = monotonicMs();
++    for (size_t offset = 0; offset < transmissions.size(); ++offset) {
++        const size_t slot = (nextTransmission + offset) % transmissions.size();
++        auto &entry = transmissions[slot];
++        if (waitingForRadio(entry, now))
++            continue;
++        entry = {textId, recordId, now, ShareStatus::Queued};
++        nextTransmission = (slot + 1) % transmissions.size();
++        return true;
++    }
++    return false;
++}
++
++Data::Clock clock()
++{
++    return {getFamilyGpsTime(), monotonicMs()};
++}
++
++ShareStatus ownFix(Data::Position &position, uint32_t *ageMs = nullptr)
++{
++    if (getFamilyGpsAvailability(ageMs) == FamilyGpsAvailability::Disabled)
++        return ShareStatus::GpsDisabled;
 +    bool stale = false;
 +    if (!getFamilyGpsFix(position.latitudeI, position.longitudeI, position.sampleUtc, &stale))
 +        return stale ? ShareStatus::Stale : ShareStatus::NoFix;
@@ -3462,15 +3636,17 @@ index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119a
 +    return saved;
 +}
 +
-+ShareStatus preview(int channel)
++ShareStatus preview(int channel, uint32_t *ageMs)
 +{
++    if (ageMs)
++        *ageMs = UINT32_MAX;
 +    concurrency::LockGuard guard(&stateLock());
 +    if (!sharing())
 +        return ShareStatus::Off;
 +    if (!syncChannel() || !allowedToSend(channel))
 +        return ShareStatus::Blocked;
 +    Data::Position position;
-+    return ownFix(position);
++    return ownFix(position, ageMs);
 +}
 +
 +uint64_t shareScope(int channel)
@@ -3510,7 +3686,8 @@ index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119a
 +    if (!packet)
 +        return ShareStatus::QueueFailed;
 +    packet->channel = channel;
-+    packet->priority = meshtastic_MeshPacket_Priority_BACKGROUND;
++    // This is an interactive send. Text and routing acknowledgements still go ahead of it.
++    packet->priority = meshtastic_MeshPacket_Priority_DEFAULT;
 +    packet->decoded.portnum = meshtastic_PortNum_PRIVATE_APP;
 +    packet->decoded.payload.size = recordSize;
 +    auto *payload = packet->decoded.payload.bytes;
@@ -3526,9 +3703,14 @@ index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119a
 +    {
 +        concurrency::LockGuard guard(&stateLock());
 +        if (scope != syncChannel() || consent != consentGeneration || !sharing() || !allowedToSend(channel) ||
-+            pendingRecord.id) {
++            pendingRecord.id || !recordId) {
 +            packetPool.release(packet);
 +            return ShareStatus::Blocked;
++        }
++        // Install before sending in case the radio completion arrives before sendLocal returns.
++        if (!trackTransmission(textId, recordId)) {
++            packetPool.release(packet);
++            return ShareStatus::QueueFailed;
 +        }
 +        pendingRecord = {recordId, scope};
 +    }
@@ -3538,10 +3720,42 @@ index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119a
 +        concurrency::LockGuard guard(&stateLock());
 +        if (pendingRecord.id == recordId)
 +            pendingRecord = {};
++        if (result != ERRNO_OK) {
++            for (auto &entry : transmissions) {
++                if (entry.recordId == recordId)
++                    entry = {};
++            }
++        }
 +    }
 +    if (result == ERRNO_OK)
 +        return ShareStatus::Queued;
 +    return result == meshtastic_Routing_Error_NO_CHANNEL ? ShareStatus::Blocked : ShareStatus::QueueFailed;
++}
++
++ShareStatus transmissionStatus(uint32_t textId)
++{
++    concurrency::LockGuard guard(&stateLock());
++    for (const auto &entry : transmissions) {
++        if (entry.recordId && entry.textId == textId) {
++            if (entry.status == ShareStatus::Queued && !waitingForRadio(entry, monotonicMs()))
++                return ShareStatus::TxUnconfirmed;
++            return entry.status;
++        }
++    }
++    return ShareStatus::TxUnconfirmed;
++}
++
++void onRadioResult(uint32_t packetId, bool transmitted)
++{
++    if (!packetId)
++        return;
++    concurrency::LockGuard guard(&stateLock());
++    for (auto &entry : transmissions) {
++        if (entry.recordId == packetId && entry.status == ShareStatus::Queued) {
++            entry.status = transmitted ? ShareStatus::Transmitted : ShareStatus::TxFailed;
++            break;
++        }
++    }
 +}
 +
 +void setFinding(bool finding)
@@ -3623,10 +3837,10 @@ index 0000000000000000000000000000000000000000..b7c4e4edee642c0a8ca4f9209f73119a
 +#endif
 diff --git a/src/graphics/PagerFamilyLocation.h b/src/graphics/PagerFamilyLocation.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..081c7ca6bdea9cf25337e8b70ce2dd173e6dd166
+index 0000000000000000000000000000000000000000..c300f1e73afac2279bd00326b680d2f33783641f
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,40 @@
 +#pragma once
 +
 +#include <cstddef>
@@ -3638,7 +3852,7 @@ index 0000000000000000000000000000000000000000..081c7ca6bdea9cf25337e8b70ce2dd17
 +namespace graphics::PagerFamilyLocation
 +{
 +
-+enum class ShareStatus { Off, Ready, Queued, NoFix, Stale, Blocked, QueueFailed };
++enum class ShareStatus { Off, Ready, Queued, NoFix, Stale, Blocked, QueueFailed, GpsDisabled, Transmitted, TxFailed, TxUnconfirmed };
 +
 +struct FamilyMember {
 +    uint32_t sender;
@@ -3651,9 +3865,10 @@ index 0000000000000000000000000000000000000000..081c7ca6bdea9cf25337e8b70ce2dd17
 +
 +bool shareEnabled();
 +bool setShareEnabled(bool enabled);
-+ShareStatus preview(int channel);
++ShareStatus preview(int channel, uint32_t *ageMs = nullptr);
 +uint64_t shareScope(int channel);
 +ShareStatus shareAfterText(int channel, uint64_t scope, uint32_t textId);
++ShareStatus transmissionStatus(uint32_t textId);
 +void setFinding(bool finding);
 +size_t list(FamilyMember *members, size_t capacity, bool &ownFresh);
 +
@@ -3662,6 +3877,7 @@ index 0000000000000000000000000000000000000000..081c7ca6bdea9cf25337e8b70ce2dd17
 +void noteTextKey(const _meshtastic_MeshPacket &packet, const CryptoKey &key);
 +bool encryptionKey(const _meshtastic_MeshPacket &packet, CryptoKey &key, uint8_t &hash);
 +void receive(const _meshtastic_MeshPacket &packet);
++void onRadioResult(uint32_t packetId, bool transmitted);
 +void channelChanged();
 +
 +} // namespace graphics::PagerFamilyLocation
@@ -4607,3 +4823,168 @@ index ad1368c5d66a951b0ff2b5bdaeb4a1eac910ff56..3a5ca9e1f3c0f4e2d7d081ad572d5ff5
      last_report_to_map = millis();
 +#endif
  }
+diff --git a/src/mesh/RadioLibInterface.cpp b/src/mesh/RadioLibInterface.cpp
+index 335e76a3bc74155eab7eb6946b16f0bc504852ca..6164fb491cc0edfe5b737bc8f6bfde40aceac01f 100644
+--- a/src/mesh/RadioLibInterface.cpp
++++ b/src/mesh/RadioLibInterface.cpp
+@@ -11,6 +11,18 @@
+ #include <pb_decode.h>
+ #include <pb_encode.h>
+ 
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyLocation.h"
++
++static void reportLocalTxResult(const meshtastic_MeshPacket &packet, bool transmitted)
++{
++    if (packet.from && packet.id && isFromUs(&packet))
++        graphics::PagerFamilyLocation::onRadioResult(packet.id, transmitted);
++}
++#else
++static constexpr void reportLocalTxResult(const meshtastic_MeshPacket &, bool) {}
++#endif
++
+ #if ARCH_PORTDUINO
+ #include "PortduinoGlue.h"
+ #include "meshUtils.h"
+@@ -155,12 +167,14 @@ ErrorCode RadioLibInterface::send(meshtastic_MeshPacket *p)
+     if (config.lora.region != meshtastic_Config_LoRaConfig_RegionCode_UNSET) {
+         if (disabled || !config.lora.tx_enabled) {
+             LOG_WARN("send - !config.lora.tx_enabled");
++            reportLocalTxResult(*p, false);
+             packetPool.release(p);
+             return ERRNO_DISABLED;
+         }
+ 
+     } else {
+         LOG_WARN("send - lora tx disabled: Region unset");
++        reportLocalTxResult(*p, false);
+         packetPool.release(p);
+         return ERRNO_DISABLED;
+     }
+@@ -169,6 +183,7 @@ ErrorCode RadioLibInterface::send(meshtastic_MeshPacket *p)
+ 
+     if (disabled || !config.lora.tx_enabled) {
+         LOG_WARN("send - !config.lora.tx_enabled");
++        reportLocalTxResult(*p, false);
+         packetPool.release(p);
+         return ERRNO_DISABLED;
+     }
+@@ -177,6 +192,7 @@ ErrorCode RadioLibInterface::send(meshtastic_MeshPacket *p)
+ 
+     if (p->to == NODENUM_BROADCAST_NO_LORA) {
+         LOG_DEBUG("Drop no-LoRa pkt");
++        reportLocalTxResult(*p, false);
+         return ERRNO_SHOULD_RELEASE;
+     }
+ 
+@@ -193,6 +209,7 @@ ErrorCode RadioLibInterface::send(meshtastic_MeshPacket *p)
+     }
+ 
+     if (res != ERRNO_OK) { // we weren't able to queue it, so we must drop it to prevent leaks
++        reportLocalTxResult(*p, false);
+         packetPool.release(p);
+         return res;
+     }
+@@ -203,6 +220,7 @@ ErrorCode RadioLibInterface::send(meshtastic_MeshPacket *p)
+ 
+     return res;
+ #else
++    reportLocalTxResult(*p, false);
+     packetPool.release(p);
+     return ERRNO_DISABLED;
+ #endif
+@@ -240,8 +258,10 @@ bool RadioLibInterface::isSending()
+ bool RadioLibInterface::cancelSending(NodeNum from, PacketId id)
+ {
+     auto p = txQueue.remove(from, id);
+-    if (p)
++    if (p) {
++        reportLocalTxResult(*p, false);
+         packetPool.release(p); // free the packet we just removed
++    }
+ 
+     bool result = (p != NULL);
+     LOG_DEBUG("cancelSending id=0x%x, removed=%d", id, result);
+@@ -471,6 +491,7 @@ void RadioLibInterface::clampToLateRebroadcastWindow(NodeNum from, PacketId id)
+         if (txQueue.enqueue(p, &dropped)) {
+             LOG_DEBUG("Move existing queued packet to the late rebroadcast window %dms from now", p->tx_after - millis());
+         } else {
++            reportLocalTxResult(*p, false);
+             packetPool.release(p);
+         }
+         if (dropped) {
+@@ -488,6 +509,7 @@ bool RadioLibInterface::removePendingTXPacket(NodeNum from, PacketId id, uint32_
+     meshtastic_MeshPacket *p = txQueue.remove(from, id, true, true, hop_limit_lt);
+     if (p) {
+         LOG_DEBUG("Dropping pending-TX packet 0x%08x with hop limit %d", p->id, p->hop_limit);
++        reportLocalTxResult(*p, false);
+         packetPool.release(p);
+         return true;
+     }
+@@ -498,12 +520,24 @@ void RadioLibInterface::handleTransmitInterrupt()
+ {
+     // This can be null if we forced the device to enter standby mode.  In that case
+     // ignore the transmit interrupt
+-    if (sendingPacket)
++    if (sendingPacket) {
++#ifdef PAGER_FAMILY_UI
++        // LR11x0 routes both TX completion and timeout to the same IRQ.
++        const int done = iface->checkIrq(RADIOLIB_IRQ_TX_DONE);
++        auto result = TxResult::Unconfirmed;
++        if (done == 1)
++            result = TxResult::Sent;
++        else if (done == 0 && iface->checkIrq(RADIOLIB_IRQ_TIMEOUT) == 1)
++            result = TxResult::Failed;
++        completeSending(result);
++#else
+         completeSending();
++#endif
++    }
+     powerMon->clearState(meshtastic_PowerMon_State_Lora_TXOn); // But our transmitter is definitely off now
+ }
+ 
+-void RadioLibInterface::completeSending()
++void RadioLibInterface::completeSending(TxResult result)
+ {
+     // We are careful to clear sending packet before calling printPacket because
+     // that can take a long time
+@@ -514,7 +548,7 @@ void RadioLibInterface::completeSending()
+ #endif
+ 
+     if (p) {
+-        // Packet has been sent, count it toward our TX airtime utilization.
++        // Keep existing TX airtime accounting for attempts.
+         uint32_t xmitMsec = getPacketTime(p);
+         airTime->logAirtime(TX_LOG, xmitMsec);
+ 
+@@ -522,6 +556,8 @@ void RadioLibInterface::completeSending()
+         if (!isFromUs(p))
+             txRelay++;
+         printPacket("Completed sending", p);
++        if (result != TxResult::Unconfirmed)
++            reportLocalTxResult(*p, result == TxResult::Sent);
+ 
+         // We are done sending that packet, release it
+         packetPool.release(p);
+@@ -671,6 +707,7 @@ bool RadioLibInterface::startSend(meshtastic_MeshPacket *txp)
+              channel scan and actual transmit as low as possible to avoid collisions. */
+     if (disabled || !config.lora.tx_enabled) {
+         LOG_WARN("Drop Tx packet because LoRa Tx disabled");
++        reportLocalTxResult(*txp, false);
+         packetPool.release(txp);
+         return false;
+     } else {
+diff --git a/src/mesh/RadioLibInterface.h b/src/mesh/RadioLibInterface.h
+index cfbfbe1b5856172019735e378ed3d2fd95644c9e..887096c712da81b3b06e307e6a921ec2aa311924 100644
+--- a/src/mesh/RadioLibInterface.h
++++ b/src/mesh/RadioLibInterface.h
+@@ -285,7 +285,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
+ 
+     /**
+      * If a send was in progress finish it and return the buffer to the pool */
+-    void completeSending();
++    enum class TxResult { Failed, Sent, Unconfirmed };
++    void completeSending(TxResult result = TxResult::Failed);
+ 
+     /**
+      * Add SNR data to received messages

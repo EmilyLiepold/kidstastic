@@ -33,8 +33,19 @@ uint32_t gpsUtc = UTC;
 int64_t timerUs = 50000000;
 bool haveFix = true;
 bool staleFix = false;
+bool gpsEnabled = true;
+uint32_t fixAgeMs = 1750;
 bool tracking = false;
 void (*duringFix)() = nullptr;
+
+FamilyGpsAvailability getFamilyGpsAvailability(uint32_t *ageMs)
+{
+    if (ageMs)
+        *ageMs = gpsEnabled && (haveFix || staleFix) ? fixAgeMs : UINT32_MAX;
+    if (!gpsEnabled)
+        return FamilyGpsAvailability::Disabled;
+    return haveFix ? FamilyGpsAvailability::Ready : FamilyGpsAvailability::Searching;
+}
 
 bool getFamilyGpsFix(int32_t &latitude, int32_t &longitude, uint32_t &utc, bool *stale)
 {
@@ -42,7 +53,7 @@ bool getFamilyGpsFix(int32_t &latitude, int32_t &longitude, uint32_t &utc, bool 
         duringFix();
     if (stale)
         *stale = staleFix;
-    if (!haveFix)
+    if (!haveFix || !gpsEnabled)
         return false;
     latitude = gpsFix.latitudeI;
     longitude = gpsFix.longitudeI;
@@ -170,11 +181,38 @@ void checkConsentRevocation(const CryptoKey &key)
     assert(location::shareEnabled() && radio.sent.empty());
 }
 
+void checkRadioTrackingCapacity(const CryptoKey &key)
+{
+    const auto scope = location::shareScope(FAMILY);
+    for (uint32_t id = 100; id < 112; ++id) {
+        bind(id, key);
+        assert(location::shareAfterText(FAMILY, scope, id) == ShareStatus::Queued);
+    }
+    bind(112, key);
+    assert(location::shareAfterText(FAMILY, scope, 112) == ShareStatus::QueueFailed);
+    assert(location::transmissionStatus(100) == ShareStatus::Queued);
+    location::onRadioResult(radio.sent.front().id, true);
+    assert(location::transmissionStatus(100) == ShareStatus::Transmitted);
+    bind(113, key);
+    assert(location::shareAfterText(FAMILY, scope, 113) == ShareStatus::Queued);
+
+    // Restore the ordinary scenario with an empty table and the same current Family key.
+    radio.sent.clear();
+    resetChannels(privateFixture(90));
+    resetChannels(key);
+}
+
 meshtastic_MeshPacket checkSend(const CryptoKey &key)
 {
     uint64_t scope = location::shareScope(FAMILY);
-    assert(scope && location::preview(FAMILY) == ShareStatus::Ready);
-    assert(location::preview(OTHER) == ShareStatus::Blocked);
+    uint32_t age = 0;
+    assert(scope && location::preview(FAMILY, &age) == ShareStatus::Ready && age == fixAgeMs);
+    assert(location::preview(OTHER, &age) == ShareStatus::Blocked && age == UINT32_MAX);
+    gpsEnabled = false;
+    assert(location::preview(FAMILY, &age) == ShareStatus::GpsDisabled && age == UINT32_MAX);
+    bind(27, key);
+    assert(location::shareAfterText(FAMILY, scope, 27) == ShareStatus::GpsDisabled);
+    gpsEnabled = true;
     assert(location::shareAfterText(FAMILY, scope, 28) == ShareStatus::Blocked);
     bind(29, privateFixture(90));
     bind(30, key, OTHER);
@@ -240,7 +278,7 @@ meshtastic_MeshPacket checkSend(const CryptoKey &key)
     assert(radio.sent.size() == 1 && radio.authorized);
     const auto packet = radio.sent.front();
     assert(packet.channel == FAMILY && packet.to == NODENUM_BROADCAST && packet.from == LOCAL_NODE);
-    assert(packet.priority == meshtastic_MeshPacket_Priority_BACKGROUND && location::isRecord(packet));
+    assert(packet.priority == meshtastic_MeshPacket_Priority_DEFAULT && location::isRecord(packet));
     assert(packet.decoded.portnum == meshtastic_PortNum_PRIVATE_APP && packet.decoded.payload.size == 33);
     assert(!packet.decoded.want_response && !packet.via_mqtt);
     const auto *bytes = packet.decoded.payload.bytes;
@@ -257,6 +295,28 @@ meshtastic_MeshPacket checkSend(const CryptoKey &key)
     CryptoKey keyAfterSend;
     uint8_t hashAfterSend = 0;
     assert(!location::encryptionKey(packet, keyAfterSend, hashAfterSend));
+
+    assert(location::transmissionStatus(50) == ShareStatus::Queued);
+    location::onRadioResult(50, true); // The text ID is unrelated to actual position TX.
+    assert(location::transmissionStatus(50) == ShareStatus::Queued);
+    location::onRadioResult(packet.id, true);
+    location::onRadioResult(packet.id, false);
+    assert(location::transmissionStatus(50) == ShareStatus::Transmitted);
+
+    bind(51, key);
+    assert(location::shareAfterText(FAMILY, scope, 51) == ShareStatus::Queued);
+    location::onRadioResult(radio.sent.back().id, false);
+    assert(location::transmissionStatus(51) == ShareStatus::TxFailed);
+
+    bind(52, key);
+    assert(location::shareAfterText(FAMILY, scope, 52) == ShareStatus::Queued);
+    timerUs += 119999000;
+    assert(location::transmissionStatus(52) == ShareStatus::Queued);
+    timerUs += 1000;
+    assert(location::transmissionStatus(52) == ShareStatus::TxUnconfirmed);
+    location::onRadioResult(radio.sent.back().id, true);
+    assert(location::transmissionStatus(52) == ShareStatus::Transmitted);
+    timerUs -= 120000000;
     return packet;
 }
 
@@ -410,6 +470,7 @@ int main()
     resetChannels(key);
     checkPreference();
     checkConsentRevocation(key);
+    checkRadioTrackingCapacity(key);
     const auto sent = checkSend(key);
     const auto peer = checkReceive(sent, key);
     checkUnsafeChannels(peer, key);
