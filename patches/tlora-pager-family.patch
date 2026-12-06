@@ -1114,10 +1114,10 @@ index 0000000000000000000000000000000000000000..c4efa3fc932dcbb237e7e83028d88872
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48af6f2547
+index 0000000000000000000000000000000000000000..ae1724b769196f30f68ef2645a2b62f4e98843e3
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.cpp
-@@ -0,0 +1,724 @@
+@@ -0,0 +1,715 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -1442,7 +1442,6 @@ index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48
 +constexpr int controlSize = 20;
 +constexpr int controlTop = footerTop + (screenHeight - footerTop - controlSize) / 2;
 +
-+enum class Turn { None, Vertical, Horizontal };
 +enum class Backspace { None, Return, Delete };
 +
 +void chevron(Canvas &canvas, int x, int y, int dx, int dy, Ink ink)
@@ -1453,27 +1452,26 @@ index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48
 +    }
 +}
 +
-+void wheel(Canvas &canvas, int left, int top, Ink ink, Ink base)
++void pressArrow(Canvas &canvas, int left, int top, Ink ink)
 +{
-+    canvas.rounded(left + 4, top, 12, 12, 5, ink);
-+    canvas.rounded(left + 5, top + 1, 10, 10, 4, base);
-+    canvas.fill(left + 9, top + 1, 2, 3, ink);
++    canvas.fill(left + 9, top + 4, 2, 11, ink);
++    chevron(canvas, left + 9, top + 15, 0, 1, ink);
++    chevron(canvas, left + 10, top + 15, 0, 1, ink);
 +}
 +
-+void wheelPress(Canvas &canvas, int left, int top, Ink ink, Ink base)
++void turnArrow(Canvas &canvas, int left, int top, Ink ink)
 +{
-+    wheel(canvas, left, top + 8, ink, base);
-+    canvas.fill(left + 10, top, 1, 7, ink);
-+    chevron(canvas, left + 10, top + 8, 0, 1, ink);
-+}
-+
-+void wheelTurn(Canvas &canvas, int left, int top, Ink ink, Ink base)
-+{
-+    wheel(canvas, left, top + 4, ink, base);
-+    canvas.fill(left + 5, top + 3, 12, 1, ink);
-+    chevron(canvas, left + 18, top + 3, 1, 0, ink);
-+    canvas.fill(left + 3, top + 16, 12, 1, ink);
-+    chevron(canvas, left + 2, top + 16, -1, 0, ink);
++    constexpr int center = 10;
++    for (int y = -7; y <= 7; ++y) {
++        for (int x = -7; x <= 7; ++x) {
++            const int radiusSquared = x * x + y * y;
++            // Leave the upper-right quadrant open where the arrow ends.
++            if (radiusSquared >= 34 && radiusSquared <= 53 && (x <= 2 || y >= 0))
++                canvas.fill(left + center + x, top + center + y, 1, 1, ink);
++        }
++    }
++    canvas.fill(left + 16, top + 8, 2, 4, ink);
++    chevron(canvas, left + 16, top + 7, 0, -1, ink);
 +}
 +
 +void backspaceKey(Canvas &canvas, int left, int top, Ink ink)
@@ -1491,19 +1489,12 @@ index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48
 +    }
 +}
 +
-+int footerControls(Canvas &canvas, Turn turn, Backspace backspace)
++int footerControls(Canvas &canvas, bool canTurn, Backspace backspace)
 +{
 +    int left = margin;
-+    if (turn != Turn::None) {
-+        wheelTurn(canvas, left, controlTop, secondary, header);
-+        if (turn == Turn::Vertical) {
-+            chevron(canvas, left + 32, controlTop + 3, 0, -1, secondary);
-+            chevron(canvas, left + 32, controlTop + 16, 0, 1, secondary);
-+        } else {
-+            chevron(canvas, left + 25, controlTop + 10, -1, 0, secondary);
-+            chevron(canvas, left + 40, controlTop + 10, 1, 0, secondary);
-+        }
-+        left += 53;
++    if (canTurn) {
++        turnArrow(canvas, left, controlTop, secondary);
++        left += controlSize + 12;
 +    }
 +    if (backspace != Backspace::None) {
 +        backspaceKey(canvas, left, controlTop, secondary);
@@ -1526,7 +1517,7 @@ index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48
 +    if (selected) {
 +        constexpr int iconSpace = controlSize + 5;
 +        const int iconLeft = left + (width - iconSpace - textWidth(medium, label)) / 2;
-+        wheelPress(canvas, iconLeft, top + (height - controlSize) / 2, primaryInk, primary);
++        pressArrow(canvas, iconLeft, top + (height - controlSize) / 2, primaryInk);
 +        canvas.text(iconLeft + iconSpace, textTop, label, medium, primaryInk);
 +    } else {
 +        center(canvas, left, textTop, width, label, medium, foreground);
@@ -1661,7 +1652,7 @@ index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48
 +        canvas.fill(screenWidth - 8, thumbTop, 2, thumbHeight, frame.unread ? notice : incomingEdge);
 +    }
 +    footer(canvas);
-+    const int noticeLeft = footerControls(canvas, maxScroll ? Turn::Vertical : Turn::None, Backspace::None);
++    const int noticeLeft = footerControls(canvas, maxScroll > 0, Backspace::None);
 +    if (frame.unread) {
 +        chevron(canvas, noticeLeft + 5, controlTop + 13, 0, 1, notice);
 +        canvas.text(noticeLeft + 13, footerTop + 16, u"New message below", small, notice);
@@ -1686,7 +1677,7 @@ index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48
 +    canvas.rounded(margin + 1, top + 1, width - 2, 28, 5, selected ? focusedSurface : surface);
 +    if (selected) {
 +        canvas.fill(margin + 5, top + 7, 2, 16, primary);
-+        wheelPress(canvas, right - controlSize, top + 5, primaryEdge, focusedSurface);
++        pressArrow(canvas, right - controlSize, top + 5, primaryEdge);
 +    }
 +    const auto ink = selected ? primaryEdge : foreground;
 +    canvas.text(margin + 12, top + 5, label, medium, ink);
@@ -1705,7 +1696,7 @@ index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48
 +    menuRow(canvas, 1, u"Write a message", frame.selected == 1);
 +    menuRow(canvas, 2, u"Notifications", frame.selected == 2);
 +    footer(canvas);
-+    footerControls(canvas, Turn::Vertical, Backspace::Return);
++    footerControls(canvas, true, Backspace::Return);
 +}
 +
 +void paintQuick(Canvas &canvas, const Frame &frame)
@@ -1724,7 +1715,7 @@ index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48
 +        }
 +    }
 +    footer(canvas);
-+    footerControls(canvas, frame.presets.size() > 1 ? Turn::Vertical : Turn::None, Backspace::Return);
++    footerControls(canvas, frame.presets.size() > 1, Backspace::Return);
 +}
 +
 +void paintCompose(Canvas &canvas, const Frame &frame)
@@ -1751,7 +1742,7 @@ index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48
 +    const auto countText = displayText(count);
 +    canvas.text(screenWidth - 29 - textWidth(small, countText), 150, countText, small, secondary);
 +    footer(canvas);
-+    footerControls(canvas, Turn::None, frame.draft.empty() ? Backspace::Return : Backspace::Delete);
++    footerControls(canvas, false, frame.draft.empty() ? Backspace::Return : Backspace::Delete);
 +    if (frame.draft.find_first_not_of(" \t\n\r") != std::string::npos)
 +        button(canvas, 347, footerTop + 7, 117, 33, u"Review", true);
 +}
@@ -1781,7 +1772,7 @@ index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48
 +            canvas.text(28, top, rows[i], font, foreground);
 +    }
 +    footer(canvas);
-+    const int noticeLeft = footerControls(canvas, Turn::Horizontal, Backspace::Return);
++    const int noticeLeft = footerControls(canvas, true, Backspace::Return);
 +    if (frame.sendFailed)
 +        canvas.text(noticeLeft + 7, footerTop + 16, u"Could not send", small, caution);
 +    button(canvas, 236, footerTop + 7, 106, 33, u"Go back", frame.selected == 0);
@@ -1795,7 +1786,7 @@ index 0000000000000000000000000000000000000000..b33ae3aab0b662828adcf53b6dfbeb48
 +    menuRow(canvas, 1, u"Vibrate", frame.selected == 1, frame.alertMode == 1);
 +    menuRow(canvas, 2, u"Sound", frame.selected == 2, frame.alertMode == 2);
 +    footer(canvas);
-+    const int noticeLeft = footerControls(canvas, Turn::Vertical, Backspace::Return);
++    const int noticeLeft = footerControls(canvas, true, Backspace::Return);
 +    if (frame.settingsFailed)
 +        canvas.text(noticeLeft + 7, footerTop + 16, u"Could not save", small, caution);
 +}

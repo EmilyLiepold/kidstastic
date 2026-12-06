@@ -230,6 +230,12 @@ std::vector<uint16_t> footerPixels(int left, int right)
     return pixels;
 }
 
+bool footerIsBlank(int left, int right)
+{
+    const auto pixels = footerPixels(left, right);
+    return std::all_of(pixels.begin(), pixels.end(), [](uint16_t pixel) { return pixel == COLOR565(33, 34, 30); });
+}
+
 void assertFooterHasNoInstructions()
 {
     const std::array<std::string, 5> oldInstructions{
@@ -288,7 +294,7 @@ void checkFilteringAndAlignment()
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
     const auto emptyLeft = footerPixels(16, 230);
-    assert(std::all_of(emptyLeft.begin(), emptyLeft.end(), [](uint16_t pixel) { return pixel == COLOR565(33, 34, 30); }));
+    assert(footerIsBlank(16, 230));
     assert(textPosition("Reply", FONT_MEDIUM_LOCAL));
 #endif
     incoming("First inbound");
@@ -383,11 +389,14 @@ void checkScrollingAndLayout()
     assert(textPosition("Latest marker", FONT_MEDIUM_LOCAL));
     assert(!textPosition("Oldest marker", FONT_MEDIUM_LOCAL));
     assertFooterHasNoInstructions();
-    const auto scrollingCue = footerPixels(16, 100);
+    const auto scrollingCue = footerPixels(16, 36);
     assert(std::count(scrollingCue.begin(), scrollingCue.end(), COLOR565(198, 190, 165)) > 12);
-    assert(pixelAt(34, 192) == COLOR565(198, 190, 165));
-    assert(pixelAt(48, 192) == COLOR565(198, 190, 165));
-    assert(pixelAt(48, 205) == COLOR565(198, 190, 165));
+    assert(pixelAt(26, 199) == COLOR565(33, 34, 30));
+    assert(pixelAt(26, 192) == COLOR565(198, 190, 165));
+    assert(pixelAt(19, 199) == COLOR565(198, 190, 165));
+    assert(pixelAt(26, 206) == COLOR565(198, 190, 165));
+    assert(pixelAt(32, 196) == COLOR565(198, 190, 165));
+    assert(footerIsBlank(36, 230));
     const auto reply = textPosition("Reply", FONT_MEDIUM_LOCAL);
     assert(reply && reply->y > 175);
 #endif
@@ -412,7 +421,7 @@ void checkScrollingAndLayout()
 #ifndef CONTROLLER_ONLY
     assert(textPosition("New message below", FONT_SMALL_LOCAL));
     assertFooterHasNoInstructions();
-    assert(pixelAt(74, 202) == COLOR565(244, 196, 126));
+    assert(pixelAt(53, 202) == COLOR565(244, 196, 126));
     assert(textPosition("Reply", FONT_MEDIUM_LOCAL) == reply);
     writePreview("history.ppm");
 #endif
@@ -433,7 +442,7 @@ void checkScrollingAndLayout()
 #ifndef CONTROLLER_ONLY
     assert(textPosition("New arrival", FONT_MEDIUM_LOCAL));
     assert(!textPosition("New message below", FONT_SMALL_LOCAL));
-    assert(footerPixels(16, 100) == scrollingCue);
+    assert(footerPixels(16, 36) == scrollingCue && footerIsBlank(36, 230));
 #endif
     incoming("Queued after a new message");
     previous(2);
@@ -460,7 +469,7 @@ void checkTypingAndReconfiguration()
     assert(snapshot.failed && fakeCanned.sent.size() == 1);
 #ifndef CONTROLLER_ONLY
     const auto sendError = textPosition("Could not send", FONT_SMALL_LOCAL);
-    assert(sendError && sendError->x >= 120 && sendError->y > 176);
+    assert(sendError && sendError->x >= 99 && sendError->y > 176);
 #endif
     fakeCanned.failSend = false;
     select();
@@ -554,7 +563,7 @@ void checkNotifications()
     assert(snapshot.settingsFailed && savedMode == alerts::Mode::Off && snapshot.alertMode == 0 && saveAttempts == 2);
 #ifndef CONTROLLER_ONLY
     const auto settingsError = textPosition("Could not save", FONT_SMALL_LOCAL);
-    assert(settingsError && settingsError->x >= 120 && settingsError->y > 176);
+    assert(settingsError && settingsError->x >= 99 && settingsError->y > 176);
 #endif
     failSettings = false;
     select();
@@ -588,11 +597,16 @@ void checkControlCues()
     assertFooterHasNoInstructions();
     const auto menu = footerPixels(16, 230);
     assert(menu != empty);
-    const auto vertical = footerPixels(16, 66);
-    assert(pixelAt(69, 199) == COLOR565(198, 190, 165));
-    assert(pixelAt(96, 201) == COLOR565(198, 190, 165));
-    assert(pixelAt(440, 38) == COLOR565(255, 210, 135));
-    assert(pixelAt(440, 72) == COLOR565(44, 45, 39));
+    const auto turn = footerPixels(16, 36);
+    assert(std::count(turn.begin(), turn.end(), COLOR565(198, 190, 165)) > 12);
+    assert(footerIsBlank(36, 48));
+    assert(pixelAt(48, 199) == COLOR565(198, 190, 165));
+    assert(pixelAt(75, 201) == COLOR565(198, 190, 165));
+    assert(pixelAt(440, 43) == COLOR565(255, 210, 135));
+    assert(pixelAt(436, 50) == COLOR565(255, 210, 135));
+    assert(pixelAt(440, 53) == COLOR565(255, 210, 135));
+    assert(pixelAt(440, 58) == COLOR565(63, 52, 38));
+    assert(pixelAt(440, 77) == COLOR565(44, 45, 39));
 #endif
     select();
     draw(Page::Quick);
@@ -643,10 +657,9 @@ void checkControlCues()
     assert(snapshot.selected == 0 && fakeCanned.sent.size() == sent);
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
-    assert(footerPixels(16, 66) != vertical);
-    assert(footerPixels(16, 230) != empty);
-    assert(pixelAt(41, 199) == COLOR565(198, 190, 165));
-    assert(pixelAt(56, 199) == COLOR565(198, 190, 165));
+    assert(footerPixels(16, 36) == turn);
+    assert(footerIsBlank(36, 48));
+    assert(footerPixels(16, 230) == menu);
 #endif
     next();
     draw(Page::Confirm);

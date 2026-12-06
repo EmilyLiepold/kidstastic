@@ -1,6 +1,6 @@
 # Family Pager
 
-A small Meshtastic firmware patch for the LilyGO T-LoRa Pager. The Pager opens to one conversation for a private channel named `Family`. Its header shows battery level when the Pager has a reading. Turn the wheel to scroll, press it to open **Reply**, and choose a quick reply or write one on the keyboard. The wheel glyph shows the direction that turns will move. A downward arrow on the highlighted action marks a wheel press. The Backspace key glyph appears where the key deletes or goes back. **Reply → Notifications** offers **Off**, **Vibrate**, and **Sound**.
+A small Meshtastic firmware patch for the LilyGO T-LoRa Pager. The Pager opens to one conversation for a private channel named `Family`. Its header shows battery level when the Pager has a reading. Turn the wheel to scroll, press it to open **Reply**, and choose a quick reply or write one on the keyboard. A circular arrow marks where turning the wheel scrolls or moves the selection. A down arrow on the highlighted action marks a wheel press. The Backspace key glyph appears where the key deletes or goes back. **Reply → Notifications** offers **Off**, **Vibrate**, and **Sound**.
 
 Use a stock Meshtastic app to configure the radios and share a `Family` channel with a randomly generated 16- or 32-byte key. Use matching LoRa settings and the same channel key on both radios. Configure quick replies in the app’s Canned Message module. See the [Meshtastic channel guide](https://meshtastic.org/docs/software/android/user/messages-and-channels/).
 
