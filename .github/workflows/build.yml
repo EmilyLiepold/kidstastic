@@ -71,37 +71,38 @@ jobs:
           if [[ "$tag" == "$BASELINE_TAG" ]]; then
             expected_commit="$BASELINE_COMMIT"
           fi
-          artifact_key="family-pager-$tag-${GITHUB_SHA:0:12}"
-          artifact_name="$artifact_key"
+          artifact_name="family-pager-$tag-${GITHUB_SHA:0:12}"
           if [[ "$GITHUB_RUN_ATTEMPT" != '1' && "$GITHUB_EVENT_NAME" != 'schedule' ]]; then
-            artifact_name="$artifact_key-retry-$GITHUB_RUN_ATTEMPT"
+            artifact_name="$artifact_name-retry-$GITHUB_RUN_ATTEMPT"
           fi
-          printf 'tag=%s\nexpected_commit=%s\nartifact_key=%s\nartifact_name=%s\n' \
-            "$tag" "$expected_commit" "$artifact_key" "$artifact_name" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\nexpected_commit=%s\nartifact_name=%s\n' \
+            "$tag" "$expected_commit" "$artifact_name" >> "$GITHUB_OUTPUT"
 
-      - name: Check for an existing scheduled build
+      - name: Check out the Family Pager source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for a published release
         id: existing
         if: github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_KEY: ${{ steps.release.outputs.artifact_key }}
+          UPSTREAM_TAG: ${{ steps.release.outputs.tag }}
         run: |
-          exists="$(
-            gh api --method GET "repos/$GITHUB_REPOSITORY/actions/artifacts" \
-              --raw-field "name=$ARTIFACT_KEY" \
-              --jq 'any(.artifacts[]; .expired == false)'
+          patch_checksum="$(sha256sum patches/tlora-pager-family.patch | cut -d' ' -f1)"
+          release_tag="family-pager-$UPSTREAM_TAG-${patch_checksum:0:12}"
+          published_tags="$(
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft == false) | .tag_name'
           )"
-          printf 'exists=%s\n' "$exists" >> "$GITHUB_OUTPUT"
-          if [[ "$exists" == 'true' ]]; then
-            printf 'The unexpired artifact `%s` already covers this upstream release and repository commit.\n' \
-              "$ARTIFACT_KEY" >> "$GITHUB_STEP_SUMMARY"
+          if grep -Fxq -- "$release_tag" <<< "$published_tags"; then
+            printf 'exists=true\n' >> "$GITHUB_OUTPUT"
+            printf 'Release `%s` already covers this upstream version and firmware patch.\n' \
+              "$release_tag" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'exists=false\n' >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Check out the Family Pager source
-        if: steps.existing.outputs.exists != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
 
       - name: Set up Python
         if: steps.existing.outputs.exists != 'true'

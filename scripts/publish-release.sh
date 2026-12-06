@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
+    echo "Usage: scripts/publish-release.sh <source-build-run-id>" >&2
+    exit 2
+fi
+
+repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+exec python3 - "$repo_dir" "$1" <<'PY'
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+ROOT = Path(sys.argv[1])
+RUN_ID = sys.argv[2]
+GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "")
+CALLER_EVENT = os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch")
+os.environ["GH_HOST"] = "github.com"
+os.environ["GH_PROMPT_DISABLED"] = "1"
+
+BUILD_WORKFLOW = ".github/workflows/build.yml"
+TAG_PATTERN = r"v[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9][A-Za-z0-9._-]*)?"
+COMMIT_PATTERN = r"[0-9a-f]{40}"
+DIGEST_PATTERN = r"[0-9a-f]{64}"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def api(path, *, paginate=False, missing_ok=False):
+    command = ["gh", "api", "--hostname", "github.com"]
+    if paginate:
+        command.extend(("--paginate", "--slurp"))
+    if missing_ok:
+        command.append("--include")
+    result = subprocess.run([*command, f"repos/{GITHUB_REPO}/{path}"], capture_output=True, text=True, check=False)
+    output = result.stdout
+    if missing_ok:
+        headers, _, output = output.partition("\n\n")
+        status = re.match(r"^HTTP/\S+ ([0-9]{3})(?:\s|$)", headers)
+        if result.returncode == 1 and status and status[1] == "404":
+            return None
+    require(result.returncode == 0, f"GitHub API request failed for {path}: {result.stderr.strip() or 'no response'}")
+    if missing_ok:
+        require(status and status[1] == "200", f"Unexpected GitHub API response for {path}")
+    return json.loads(output)
+
+
+def source_run():
+    run = api(f"actions/runs/{RUN_ID}")
+    repo = GITHUB_REPO.lower()
+    require(
+        run["id"] == int(RUN_ID)
+        and run["name"] == "Build Family Pager"
+        and run["path"] == BUILD_WORKFLOW
+        and run["status"] == "completed"
+        and run["conclusion"] == "success"
+        and run["head_branch"] == "main"
+        and run["repository"]["full_name"].lower() == repo
+        and run["head_repository"]["full_name"].lower() == repo
+        and run["event"] in {"push", "schedule", "workflow_dispatch"},
+        f"Run {RUN_ID} is not a trusted, successful main-branch Build Family Pager run",
+    )
+    require(re.fullmatch(COMMIT_PATTERN, run["head_sha"]), "Build run returned an invalid commit")
+    require(type(run["run_attempt"]) is int and run["run_attempt"] >= 1, "Build run returned an invalid attempt")
+    return run
+
+
+def find_artifact(run):
+    pages = api(f"actions/runs/{RUN_ID}/artifacts?per_page=100", paginate=True)
+    attempt = run["run_attempt"]
+    suffix = f"-retry-{attempt}" if attempt > 1 and run["event"] != "schedule" else ""
+    pattern = re.compile(rf"family-pager-({TAG_PATTERN})-{run['head_sha'][:12]}{suffix}")
+    matches = []
+    for page in pages:
+        for artifact in page["artifacts"]:
+            match = pattern.fullmatch(artifact["name"])
+            if match and artifact["expired"] is False:
+                details = artifact.get("workflow_run")
+                if details is not None:
+                    require(
+                        details["id"] == run["id"]
+                        and details["head_sha"] == run["head_sha"]
+                        and details["head_branch"] == "main",
+                        "Artifact GitHub metadata does not match its build run",
+                    )
+                matches.append((artifact["name"], match[1]))
+    if not matches and CALLER_EVENT == "workflow_run" and run["event"] == "schedule":
+        print(f"Scheduled build {RUN_ID} uploaded no eligible artifact. Skipping publication.")
+        return None
+    require(len(matches) == 1, f"Expected one unexpired firmware artifact for build {RUN_ID}, found {len(matches)}")
+    return matches[0]
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_provenance(bundle, upstream_tag, head_sha):
+    subprocess.run([sys.executable, str(ROOT / "scripts/package.py"), "verify", str(bundle)], check=True)
+    provenance = json.loads((bundle / "BUILD-PROVENANCE.json").read_text())
+    require(provenance["upstream_tag"] == upstream_tag, "Artifact name and verified upstream tag differ")
+
+    source = api(f"contents/patches/tlora-pager-family.patch?ref={head_sha}")
+    require(source["type"] == "file" and source["encoding"] == "base64", "Build patch source was unavailable")
+    patch = base64.b64decode("".join(source["content"].split()), validate=True)
+    require(hashlib.sha256(patch).hexdigest() == provenance["patch_sha256"],
+            "Artifact patch differs from the patch committed at the build revision")
+    return provenance
+
+
+def release_marker(provenance, build_commit):
+    return (
+        f"<!-- family-pager upstream={provenance['upstream_commit']} "
+        f"patch={provenance['patch_sha256']} build={build_commit} -->"
+    )
+
+
+def already_published(release_tag, provenance, asset_names):
+    # The list endpoint includes drafts with the publishing token. The by-tag release endpoint only returns published releases.
+    pages = api("releases?per_page=100", paginate=True)
+    matches = [release for page in pages for release in page if release["tag_name"] == release_tag]
+    require(len(matches) <= 1, f"Multiple releases claim {release_tag}")
+    tag = api(f"git/ref/tags/{release_tag}", missing_ok=True)
+    if not matches:
+        require(tag is None, f"Tag {release_tag} already exists without a release")
+        return False
+
+    release = matches[0]
+    require(release["draft"] is False, f"Draft release {release_tag} requires manual review")
+    require(tag and tag["ref"] == f"refs/tags/{release_tag}" and tag["object"]["type"] == "commit",
+            f"Published release {release_tag} has no matching commit tag")
+    build_commit = tag["object"]["sha"]
+    require(re.fullmatch(COMMIT_PATTERN, build_commit) and release_marker(provenance, build_commit) in (release.get("body") or ""),
+            f"Published release {release_tag} has conflicting build provenance")
+    assets = release["assets"]
+    require(
+        len(assets) == len(asset_names)
+        and {asset["name"] for asset in assets} == set(asset_names)
+        and all(asset["state"] == "uploaded" and asset["size"] > 0 for asset in assets),
+        f"Published release {release_tag} is missing complete release assets",
+    )
+    print(f"Release {release_tag} is already published and complete. Skipping publication.")
+    return True
+
+
+def assemble_assets(bundle, directory, release_tag, provenance):
+    archive = directory / f"{release_tag}.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zip_file:
+        for member in sorted(bundle.iterdir()):
+            zip_file.write(member, arcname=member.name)
+    app = bundle / f"firmware-tlora-pager-family-{provenance['firmware_version']}.bin"
+    sums = directory / "SHA256SUMS"
+    sums.write_text("".join(f"{sha256(asset)}  {asset.name}\n" for asset in sorted((archive, app), key=lambda item: item.name)))
+    return archive, app, sums
+
+
+def publish(bundle, directory, run, provenance):
+    upstream_tag = provenance["upstream_tag"]
+    release_tag = f"family-pager-{upstream_tag}-{provenance['patch_sha256'][:12]}"
+    app = f"firmware-tlora-pager-family-{provenance['firmware_version']}.bin"
+    asset_names = (f"{release_tag}.zip", app, "SHA256SUMS")
+    if already_published(release_tag, provenance, asset_names):
+        return
+
+    archive, app_file, sums = assemble_assets(bundle, directory, release_tag, provenance)
+    notes = directory / "RELEASE-NOTES.md"
+    notes.write_text(
+        f"Family Pager for the LilyGO T-LoRa Pager, built from Meshtastic {upstream_tag}.\n\n"
+        "- **Full bundle** includes the factory image, app, LittleFS, manifest, and patched source.\n"
+        "- **App update** is for an existing Meshtastic install with the stock Pager partition layout.\n"
+        "- **SHA256SUMS** verifies the ZIP and the standalone app; the ZIP includes checksums for its contents.\n\n"
+        "The build passed host tests and image verification. Testing on physical Pager hardware is pending.\n\n"
+        f"- [Build run and test logs](https://github.com/{GITHUB_REPO}/actions/runs/{RUN_ID})\n"
+        f"- [Upstream Meshtastic release](https://github.com/meshtastic/firmware/releases/tag/{upstream_tag})\n\n"
+        + release_marker(provenance, run["head_sha"]) + "\n"
+    )
+    subprocess.run(
+        [
+            "gh", "release", "create", release_tag, "--repo", GITHUB_REPO,
+            "--target", run["head_sha"], "--title", f"Family Pager {upstream_tag}", "--notes-file", str(notes),
+            f"{archive}#Full firmware and source bundle", f"{app_file}#App update for an existing Pager", str(sums),
+        ],
+        check=True,
+    )
+    tag = api(f"git/ref/tags/{release_tag}", missing_ok=True)
+    require(tag and tag["ref"] == f"refs/tags/{release_tag}" and tag["object"]["type"] == "commit"
+            and tag["object"]["sha"] == run["head_sha"], f"Release {release_tag} did not tag the verified build commit")
+
+
+def main():
+    require(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", GITHUB_REPO), "GITHUB_REPOSITORY must be owner/repo")
+    require(os.environ.get("GH_TOKEN"), "GH_TOKEN is required")
+    run = source_run()
+    artifact = find_artifact(run)
+    if artifact is None:
+        return
+    artifact_name, upstream_tag = artifact
+    with tempfile.TemporaryDirectory(prefix="family-pager-release-") as work:
+        directory = Path(work)
+        bundle = directory / "bundle"
+        bundle.mkdir()
+        subprocess.run(
+            ["gh", "run", "download", RUN_ID, "--repo", GITHUB_REPO, "--name", artifact_name, "--dir", str(bundle)],
+            check=True,
+        )
+        require(all(member.is_file() and not member.is_symlink() for member in bundle.iterdir()),
+                "The artifact has unexpected entries")
+        provenance = verify_provenance(bundle, upstream_tag, run["head_sha"])
+        publish(bundle, directory, run, provenance)
+
+
+try:
+    main()
+except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
+    sys.exit(f"Error: {error}")
+PY

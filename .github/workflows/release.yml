@@ -1,0 +1,50 @@
+name: Publish Family Pager Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Build Family Pager run ID from main
+        required: true
+        type: string
+  workflow_run:
+    workflows: [Build Family Pager]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish verified firmware
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'schedule' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: family-pager-release-publisher
+      queue: max
+      cancel-in-progress: false
+
+    steps:
+      - name: Check out the trusted publisher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Publish the validated build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.run_id || github.event.workflow_run.id }}
+        run: bash scripts/publish-release.sh "$SOURCE_RUN_ID"

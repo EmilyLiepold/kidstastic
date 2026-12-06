@@ -6,11 +6,11 @@ Use a stock Meshtastic app to configure the radios and share a `Family` channel 
 
 ## Download and update
 
-Open **Actions → Build Family Pager**, select a successful run, and download its firmware artifact. Use the `firmware-tlora-pager-family-*.bin` **app-update** file for an existing Meshtastic installation on a T-LoRa Pager with the stock partition layout.
+Open **Releases** for a published firmware ZIP or a standalone **app-update** `.bin`. For an existing Meshtastic installation on a T-LoRa Pager with the stock partition layout, use the app-update file. Individual builds are available under **Actions → Build Family Pager**.
 
 The stock ESP32 update script writes the app at `0x10000` and preserves the configuration. With the Pager's USB serial port selected, run it with `-p <port> -f <app-update.bin>`. [Meshtastic ESP32 update script](https://github.com/meshtastic/firmware/blob/v2.7.26.54e0d8d/bin/device-update.sh)
 
-The artifact also includes a `.factory.bin` image, a `littlefs-*.bin` image, and an upstream `.mt.json` manifest with flash offsets. A clean install using the stock installer also requires `mt-esp32s3-ota.bin` from upstream.
+The full ZIP includes a `.factory.bin` image, a `littlefs-*.bin` image, and an upstream `.mt.json` manifest with flash offsets. A clean install using the stock installer also requires `mt-esp32s3-ota.bin` from upstream.
 
 Host tests and ESP32-S3 image checks run automatically. The screen, radio, speaker, and vibration motor still need testing on a physical Pager.
 
@@ -27,9 +27,15 @@ bash scripts/build.sh v2.7.26.54e0d8d
 
 The build target is `tlora-pager-family` and the default output directory is `dist/`. Run `python3 scripts/package.py verify dist` to check the output bundle. It includes `BUILD-PROVENANCE.json`, `SHA256SUMS`, and a corresponding source archive.
 
-The workflow checks GitHub’s latest public non-prerelease daily at 08:23 UTC. It skips rebuilding when an unexpired artifact already matches the upstream tag and repository commit. Meshtastic may call its latest release a beta. Use **Run workflow** with `upstream_tag` to build a specific release, including a prerelease. Pushes to `main` and same-repository pull requests validate against the pinned baseline.
+The workflow checks GitHub’s latest public non-prerelease daily at 08:23 UTC. It skips rebuilding when a published release already matches the upstream tag and the firmware patch. Meshtastic may call its latest release a beta. Use **Run workflow** with `upstream_tag` to build a specific release, including a prerelease. Pushes to `main` and same-repository pull requests validate against the pinned baseline.
 
 A patch conflict, a failed host test, or an invalid image fails the build before firmware is uploaded. The **Build Family Pager** run logs show the compatibility check, sanitizer-backed host tests, and image verification. Review a failed patch against the new upstream code before updating it.
+
+## Publish a release
+
+Successful scheduled builds from `main` are eligible for automatic release. **Publish Family Pager Release** downloads and verifies the build artifact again before publishing. The release tag includes the Meshtastic tag and the patch checksum prefix, so a published build keeps its own versioned downloads.
+
+To publish an existing verified build, open **Actions → Publish Family Pager Release → Run workflow** and enter the numeric run ID from the build’s URL. The source run must be a successful **Build Family Pager** run on this repository’s `main` branch with an unexpired artifact. Pull request builds are excluded.
 
 The host harness exercises the chat controller and RGB565 renderer with fake hardware. It covers channel changes, scrolling and long messages, emoji, send confirmation and router acknowledgments, and notification settings and tone generation. With Clang installed, prefix the build command with `VALIDATE_HOST=1` to run the sanitizer-backed checks during a local build. For a checkout you have already patched and built, run the harness directly.
 
