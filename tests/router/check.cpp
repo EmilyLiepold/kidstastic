@@ -15,6 +15,7 @@ constexpr ErrorCode ERRNO_UNKNOWN = 32;
 constexpr int meshtastic_Routing_Error_NONE = 0;
 constexpr int meshtastic_Routing_error_reason_tag = 3;
 constexpr int meshtastic_MeshPacket_decoded_tag = 4;
+constexpr int meshtastic_MeshPacket_encrypted_tag = 5;
 constexpr int meshtastic_PortNum_ROUTING_APP = 5;
 constexpr int meshtastic_MeshPacket_TransportMechanism_TRANSPORT_INTERNAL = 0;
 constexpr int meshtastic_Routing_Error_MAX_RETRANSMIT = 8;
@@ -28,6 +29,7 @@ struct meshtastic_MeshPacket {
     PacketId id = 10;
     uint32_t channel = 4;
     bool want_ack = true;
+    bool via_mqtt = false;
     int transport_mechanism = 0;
     uint8_t next_hop = 0;
     int which_payload_variant = meshtastic_MeshPacket_decoded_tag;
@@ -70,12 +72,20 @@ struct PendingPacket {
 
 struct Pool {
     int copies = 0;
+    int releases = 0;
     meshtastic_MeshPacket *allocCopy(const meshtastic_MeshPacket &packet)
     {
         ++copies;
         return new meshtastic_MeshPacket(packet);
     }
-    void release(meshtastic_MeshPacket *packet) { --copies; delete packet; }
+    void release(meshtastic_MeshPacket *packet)
+    {
+        ++releases;
+        if (packet) {
+            --copies;
+            delete packet;
+        }
+    }
 } packetPool;
 
 namespace graphics::PagerFamilyChannel {
@@ -203,8 +213,89 @@ struct PacketInterest {
 };
 struct CannedMessageModule { ProcessMessage handleReceived(const meshtastic_MeshPacket &); };
 
+enum RxSource { RX_SRC_LOCAL, RX_SRC_USER, RX_SRC_RADIO };
+
+namespace graphics::PagerFamilyLocation {
+    constexpr int PRIVATE_APP = 256;
+    constexpr int POSITION_APP = 3;
+    std::vector<PacketId> accepted;
+
+    bool isFamilyRecord(const meshtastic_MeshPacket &packet)
+    {
+        return packet.which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
+               (packet.decoded.portnum == PRIVATE_APP || (packet.decoded.portnum == POSITION_APP && packet.channel == 4));
+    }
+
+    void receive(const meshtastic_MeshPacket &packet)
+    {
+        assert(isFamilyRecord(packet));
+        accepted.push_back(packet.id);
+    }
+}
+
+struct ReceiveGate {
+    int genericCalls = 0;
+    std::vector<PacketId> relayed;
+
+    void sniffReceived(const meshtastic_MeshPacket *packet, const meshtastic_MeshPacket *decoded)
+    {
+        assert(packet && packet->which_payload_variant == meshtastic_MeshPacket_encrypted_tag);
+        assert(!decoded);
+        relayed.push_back(packet->id);
+    }
+
+    void handle(meshtastic_MeshPacket *p, RxSource src, meshtastic_MeshPacket *p_encrypted, bool skipHandle);
+};
+
 #include "selected-methods.inc"
 
+void checkLocationReceiveGate()
+{
+    using namespace graphics::PagerFamilyLocation;
+    struct Case {
+        RxSource source = RX_SRC_RADIO;
+        int transport = meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA;
+        bool viaMqtt = false;
+        int originalVariant = meshtastic_MeshPacket_encrypted_tag;
+        bool skip = false;
+        int port = PRIVATE_APP;
+        uint32_t channel = 4;
+    };
+    constexpr Case cases[]{
+        {},
+        {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, false,
+         meshtastic_MeshPacket_encrypted_tag, false, POSITION_APP},
+        {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, true},
+        {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_MQTT},
+        {RX_SRC_USER},
+        {RX_SRC_LOCAL},
+        {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, false, 0},
+        {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, false, meshtastic_MeshPacket_decoded_tag},
+        {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, false, meshtastic_MeshPacket_encrypted_tag, true},
+        {RX_SRC_RADIO, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, false,
+         meshtastic_MeshPacket_encrypted_tag, false, POSITION_APP, 0},
+    };
+    ReceiveGate gate;
+    PacketId id = 40;
+    for (const auto &test : cases) {
+        meshtastic_MeshPacket packet;
+        packet.from = 42;
+        packet.id = id++;
+        packet.via_mqtt = test.viaMqtt;
+        packet.transport_mechanism = test.transport;
+        packet.channel = test.channel;
+        packet.decoded.portnum = test.port;
+        meshtastic_MeshPacket original = packet;
+        original.which_payload_variant = test.originalVariant;
+        const int releases = packetPool.releases;
+        auto *copy = test.originalVariant ? packetPool.allocCopy(original) : nullptr;
+        gate.handle(&packet, test.source, copy, test.skip);
+        assert(packetPool.copies == 0 && packetPool.releases == releases + 1);
+        const auto expectedAccepted = packet.id == 40 ? std::vector<PacketId>{40} : std::vector<PacketId>{40, 41};
+        assert(accepted == expectedAccepted && gate.relayed == accepted);
+        assert(gate.genericCalls == (test.channel == 4 ? 0 : 1));
+    }
+}
 
 int main()
 {
@@ -267,5 +358,7 @@ int main()
     assert(graphics::PagerFamilyUI::rejected == std::vector<PacketId>{17});
     notice.which_payload_variant = 0;
     assert(!interest.wantPacket(&notice));
+    checkLocationReceiveGate();
     std::puts("Radio path checks passed for queue rejection, MQTT echo, out-of-order relays, channel rekey, and local NAK dispatch");
+    std::puts("Private location gate consumed only remote LoRa records with ciphertext and kept ordinary module dispatch");
 }

@@ -1,10 +1,16 @@
 #include "configuration.h"
 #include "graphics/PagerFamilyAlerts.h"
 #include "graphics/PagerFamilyChatView.h"
+#include "graphics/PagerFamilyEmoji.h"
+#include "graphics/PagerFamilyHome.h"
+#include "graphics/PagerFamilyLocation.h"
+#include "graphics/PagerFamilyReminder.h"
 #include "graphics/PagerFamilyUI.h"
 #include "graphics/TFTDisplay.h"
+#include "input/PagerSelectPress.h"
 #ifndef CONTROLLER_ONLY
 #include "graphics/EmoteRenderer.h"
+#include "graphics/PagerFamilyEmojiArt.h"
 #endif
 #include "mesh/Channels.h"
 
@@ -12,13 +18,20 @@
 #include <cassert>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <random>
+#include <set>
+#include <string_view>
 #include <utility>
 
 using namespace graphics::PagerFamilyChatView;
 namespace ui = graphics::PagerFamilyUI;
 namespace alerts = graphics::PagerFamilyAlerts;
+namespace emoji = graphics::PagerFamilyEmoji;
+namespace home = graphics::PagerFamilyHome;
+namespace location = graphics::PagerFamilyLocation;
+namespace reminder = graphics::PagerFamilyReminder;
 
 NodeDB db;
 NodeDB *nodeDB = &db;
@@ -47,6 +60,131 @@ bool alerts::setMode(Mode mode)
     return true;
 }
 
+std::vector<std::pair<uint32_t, bool>> reminderReceipts;
+std::vector<std::pair<uint32_t, uint32_t>> reminderPaints;
+uint32_t reminderInputGeneration = 0;
+uint32_t reminder::inputGeneration() { return reminderInputGeneration; }
+void reminder::onAcceptedMessage(const meshtastic_MeshPacket &packet, bool visibleBeforeArrival)
+{
+    reminderReceipts.emplace_back(packet.id, visibleBeforeArrival);
+}
+void reminder::onMessagePainted(uint32_t sender, uint32_t id) { reminderPaints.emplace_back(sender, id); }
+
+bool sharing = false;
+bool failShareSave = false;
+bool ownFresh = false;
+bool locationTimeReady = true;
+location::ReceiveStatus receiveState = location::ReceiveStatus::Waiting;
+int receiveQueries = 0;
+location::ShareStatus previewStatus = location::ShareStatus::Ready;
+location::ShareStatus sentStatus = location::ShareStatus::Queued;
+uint32_t previewAge = 4062;
+uint32_t attachedToText = 0;
+int attachments = 0;
+std::vector<bool> findingChanges;
+std::vector<location::FamilyMember> fixes;
+std::map<uint32_t, location::ShareStatus> radioStatuses;
+std::vector<uint32_t> radioQueries;
+
+bool location::shareEnabled() { return sharing; }
+bool location::setShareEnabled(bool enabled)
+{
+    if (failShareSave)
+        return false;
+    sharing = enabled;
+    return true;
+}
+location::ShareStatus location::preview(int channel, uint32_t *ageMs)
+{
+    assert(channel == 2);
+    if (ageMs)
+        *ageMs = sharing && previewStatus == ShareStatus::Ready ? previewAge : UINT32_MAX;
+    return sharing ? previewStatus : ShareStatus::Off;
+}
+uint64_t location::shareScope(int channel)
+{
+    assert(channel == 2);
+    return sharing ? 61 : 0;
+}
+location::ShareStatus location::shareAfterText(int channel, uint64_t scope, uint32_t textId)
+{
+    assert(channel == 2 && textId > 0 && textId == 90 + fakeCanned.sent.size());
+    if (!sharing) {
+        assert(scope == 0);
+        return ShareStatus::Off;
+    }
+    assert(scope == 61);
+    ++attachments;
+    attachedToText = textId;
+    if (sentStatus == ShareStatus::Queued)
+        radioStatuses.emplace(textId, ShareStatus::Queued);
+    return sentStatus;
+}
+location::ShareStatus location::transmissionStatus(uint32_t textId)
+{
+    radioQueries.push_back(textId);
+    return radioStatuses.at(textId);
+}
+size_t location::list(FamilyMember *members, size_t capacity, bool &current)
+{
+    current = ownFresh;
+    const size_t count = std::min(capacity, fixes.size());
+    std::copy_n(fixes.begin(), count, members);
+    return count;
+}
+void location::setFinding(bool finding) { findingChanges.push_back(finding); }
+bool location::receiveTimeReady() { return locationTimeReady; }
+location::ReceiveStatus location::receiveStatus()
+{
+    ++receiveQueries;
+    return receiveState;
+}
+
+home::Fix localHomeFix = home::Fix::NoFix;
+int savedHomeRevision = 0;
+int homeSaveCalls = 0;
+int homeClearCalls = 0;
+bool homeSaveFails = false;
+bool homeClearFails = false;
+uint32_t homeRangeMeters = 0;
+
+home::Status home::view()
+{
+    const bool saved = savedHomeRevision != 0;
+    const bool distance = saved && localHomeFix == Fix::Ready;
+    const bool nearby = distance && homeRangeMeters <= 15;
+    return {saved, localHomeFix, distance, nearby, distance ? homeRangeMeters : 0, distance && !nearby ? "NW" : ""};
+}
+
+home::SaveResult home::saveCurrent()
+{
+    ++homeSaveCalls;
+    switch (localHomeFix) {
+    case Fix::NoFix:
+        return SaveResult::NoFix;
+    case Fix::Stale:
+        return SaveResult::Stale;
+    case Fix::Disabled:
+        return SaveResult::Disabled;
+    case Fix::Ready:
+        if (homeSaveFails)
+            return SaveResult::Failed;
+        savedHomeRevision = homeSaveCalls;
+        homeRangeMeters = 0;
+        return SaveResult::Saved;
+    }
+    return SaveResult::Failed;
+}
+
+bool home::clear()
+{
+    ++homeClearCalls;
+    if (homeClearFails)
+        return false;
+    savedHomeRevision = 0;
+    return true;
+}
+
 struct FrameSnapshot {
     Page page{};
     std::deque<ChatMessage> messages;
@@ -62,6 +200,19 @@ struct FrameSnapshot {
     bool settingsFailed{};
     int batteryPercent = -1;
     bool charging = false;
+    bool sharing = false;
+    LocationStatus location = LocationStatus::Off;
+    std::vector<LocationRow> locations;
+    bool ownFresh = false;
+    uint32_t gpsFixAgeMs = UINT32_MAX;
+    bool locationTimeReady = true;
+    location::ReceiveStatus receiveStatus = location::ReceiveStatus::Waiting;
+    size_t emojiPage = 0;
+    bool emojiFull = false;
+    graphics::PagerFamilyHome::Status home{};
+    std::string homeDistance;
+    HomeAction homeAction = HomeAction::Save;
+    HomeIssue homeIssue = HomeIssue::None;
 } snapshot;
 
 namespace graphics::PagerFamilyChatView
@@ -89,18 +240,23 @@ int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
 #endif
     snapshot = {frame.page, frame.messages, frame.presets, frame.draft, frame.selected,
                 frame.scrollY, maxScroll, frame.followLatest, frame.unread, frame.sendFailed,
-                frame.alertMode, frame.settingsFailed, frame.batteryPercent, frame.charging};
+                frame.alertMode, frame.settingsFailed, frame.batteryPercent, frame.charging, frame.shareLocation, frame.location,
+                frame.locations ? *frame.locations : std::vector<LocationRow>{}, frame.ownLocationFresh, frame.gpsFixAgeMs,
+                frame.locationTimeReady, frame.receiveStatus, frame.emojiPage, frame.emojiFull,
+                frame.home, frame.homeDistance, frame.homeAction, frame.homeIssue};
     return maxScroll;
 }
 }
 
 TFTDisplay display;
 
-void draw()
+void draw(bool presented = true)
 {
     display.usesFamilyFrame = false;
     display.operations.clear();
     ui::drawFrame(&display, nullptr, 0, 0);
+    if (presented)
+        ui::onFramePresented();
 #ifndef CONTROLLER_ONLY
     assert(display.usesFamilyFrame == !fakeScreen.overlayShowing);
 #endif
@@ -112,9 +268,9 @@ void draw(Page page)
     assert(snapshot.page == page);
 }
 
-void input(input_broker_event event, unsigned char key = 0)
+void input(input_broker_event event, unsigned char key = 0, uint32_t physicalPressId = 0)
 {
-    assert(ui::handleInputEvent({"TLoRaPager", event, key, 0, 0}));
+    assert(ui::handleInputEvent({"TLoRaPager", event, key, 0, 0, physicalPressId}));
 }
 
 void type(const std::string &text)
@@ -137,7 +293,7 @@ void previous(int steps = 1)
 
 void select()
 {
-    input(INPUT_BROKER_SELECT);
+    input(INPUT_BROKER_SELECT, 0, PagerSelectPress::issue());
 }
 
 meshtastic_MeshPacket packet(const std::string &message)
@@ -168,6 +324,15 @@ void enableFamily()
 }
 
 #ifndef CONTROLLER_ONLY
+constexpr uint16_t paper = COLOR565(34, 29, 57);
+constexpr uint16_t ink = COLOR565(255, 240, 228);
+constexpr uint16_t secondaryInk = COLOR565(213, 206, 230);
+constexpr uint16_t rule = COLOR565(98, 93, 121);
+constexpr uint16_t barInk = COLOR565(48, 41, 75);
+constexpr uint16_t accentInk = COLOR565(206, 193, 255);
+constexpr uint16_t focusInk = COLOR565(72, 62, 98);
+constexpr uint16_t peachInk = COLOR565(255, 199, 160);
+
 uint16_t pixelAt(int x, int y)
 {
     return display.pixels.at(y * display.getWidth() + x);
@@ -178,7 +343,7 @@ struct Position {
     bool operator==(const Position &other) const { return x == other.x && y == other.y; }
 };
 
-std::optional<Position> shapePosition(std::vector<Position> ink)
+std::optional<Position> shapePosition(std::vector<Position> ink, std::optional<uint16_t> expectedInk = std::nullopt)
 {
     int minX = 480, minY = 222, maxX = 0, maxY = 0;
     for (const auto &point : ink) {
@@ -206,6 +371,8 @@ std::optional<Position> shapePosition(std::vector<Position> ink)
         for (int x = 0; x <= stride - boxWidth; ++x) {
             const auto base = display.pixels.begin() + y * stride + x;
             const auto color = *(base + ink.front().y * stride + ink.front().x);
+            if (expectedInk && color != *expectedInk)
+                continue;
             const auto sameColor = [&](const Position &point) { return *(base + point.y * stride + point.x) == color; };
             if (std::all_of(ink.begin(), ink.end(), sameColor) && std::none_of(spaces.begin(), spaces.end(), sameColor))
                 return Position{x, y};
@@ -214,17 +381,18 @@ std::optional<Position> shapePosition(std::vector<Position> ink)
     return std::nullopt;
 }
 
-std::optional<Position> textPosition(const std::string &label, const uint8_t *font)
+std::optional<Position> textPosition(const std::string &label, const uint8_t *font,
+                                     std::optional<uint16_t> expectedInk = std::nullopt)
 {
     std::vector<Position> ink;
     emitFontBits(font, label, [&](int x, int y) { ink.push_back({x, y}); });
-    return shapePosition(std::move(ink));
+    return shapePosition(std::move(ink), expectedInk);
 }
 
 std::vector<uint16_t> footerPixels(int left, int right)
 {
     std::vector<uint16_t> pixels;
-    for (int y = 182; y < 218; ++y)
+    for (int y = 187; y < 222; ++y)
         for (int x = left; x < right; ++x)
             pixels.push_back(pixelAt(x, y));
     return pixels;
@@ -233,7 +401,7 @@ std::vector<uint16_t> footerPixels(int left, int right)
 bool footerIsBlank(int left, int right)
 {
     const auto pixels = footerPixels(left, right);
-    return std::all_of(pixels.begin(), pixels.end(), [](uint16_t pixel) { return pixel == COLOR565(33, 34, 30); });
+    return std::all_of(pixels.begin(), pixels.end(), [](uint16_t pixel) { return pixel == barInk; });
 }
 
 void assertFooterHasNoInstructions()
@@ -245,14 +413,21 @@ void assertFooterHasNoInstructions()
         assert(!textPosition(text, FONT_SMALL_LOCAL));
 }
 
-std::optional<Position> emotePosition(const graphics::Emote &emote)
+std::optional<Position> emotePosition(const graphics::Emote &emote, int size = 0)
 {
     std::vector<Position> ink;
     const int stride = (emote.width + 7) / 8;
-    for (int y = 0; y < emote.height; ++y)
-        for (int x = 0; x < emote.width; ++x)
-            if (emote.bitmap[y * stride + x / 8] & (1U << (x % 8)))
+    const int extent = std::max(emote.width, emote.height);
+    const int width = size ? size * emote.width / extent : emote.width;
+    const int height = size ? size * emote.height / extent : emote.height;
+    for (int y = 0; y < height; ++y) {
+        const int sourceY = y * emote.height / height;
+        for (int x = 0; x < width; ++x) {
+            const int sourceX = x * emote.width / width;
+            if (emote.bitmap[sourceY * stride + sourceX / 8] & (1U << (sourceX % 8)))
                 ink.push_back({x, y});
+        }
+    }
     return shapePosition(std::move(ink));
 }
 
@@ -272,6 +447,9 @@ void writePreview(const char *name)
 void checkFilteringAndAlignment()
 {
     draw(Page::Setup);
+#ifndef CONTROLLER_ONLY
+    assert(!textPosition("Private", FONT_SMALL_LOCAL));
+#endif
     select();
     draw(Page::Setup);
     enableFamily();
@@ -293,8 +471,8 @@ void checkFilteringAndAlignment()
     assert(snapshot.messages.empty() && fakeScreen.wakeRequests == baseline);
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
-    const auto emptyLeft = footerPixels(16, 230);
-    assert(footerIsBlank(16, 230));
+    const auto emptyLeft = footerPixels(12, 230);
+    assert(footerIsBlank(12, 230));
     assert(textPosition("Reply", FONT_MEDIUM_LOCAL));
 #endif
     incoming("First inbound");
@@ -314,17 +492,21 @@ void checkFilteringAndAlignment()
     next();
     select();
     draw(Page::Confirm);
-    assert(snapshot.draft == "On my way" && snapshot.selected == 0);
+    assert(snapshot.draft == "On my way" && snapshot.selected == 1);
+    previous();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 0);
     select();
     draw(Page::Quick);
     assert(fakeCanned.sent.empty());
     select();
+    input(INPUT_BROKER_BACK);
+    draw(Page::Quick);
+    select();
     previous();
+    select();
     draw(Page::Confirm);
-    assert(snapshot.selected == 0);
-    next();
-    draw(Page::Confirm);
-    assert(snapshot.selected == 1);
+    assert(snapshot.draft == "On my way" && snapshot.selected == 1 && fakeCanned.sent.empty());
     select();
     draw(Page::Chat);
     assert(fakeCanned.sent == std::vector<std::string>{"On my way"});
@@ -337,36 +519,35 @@ void checkFilteringAndAlignment()
     draw(Page::Chat);
     assert(snapshot.messages.back().delivery == Delivery::Relayed);
 #ifndef CONTROLLER_ONLY
-    const auto gotText = textPosition("First inbound", FONT_MEDIUM_LOCAL);
-    const auto sentText = textPosition("On my way", FONT_MEDIUM_LOCAL);
-    assert(gotText && gotText->x < 40 && sentText && sentText->x > 280 && sentText->y > gotText->y);
-    const auto title = textPosition("Family", FONT_MEDIUM_LOCAL);
-    assert(title && title->x >= 16 && title->x < 23 && title->y < 14);
-    assert(!textPosition("Family", FONT_LARGE_LOCAL));
+    const auto gotText = textPosition("First inbound", FONT_MEDIUM_LOCAL, ink);
+    const auto sentText = textPosition("On my way", FONT_MEDIUM_LOCAL, ink);
+    assert(gotText && sentText && gotText->x >= 111 && gotText->x < 117 && std::abs(sentText->x - gotText->x) < 4);
+    assert(sentText->y > gotText->y);
+    const auto sender = textPosition("Alex", FONT_MEDIUM_LOCAL, ink);
+    const auto self = textPosition("You", FONT_MEDIUM_LOCAL, ink);
+    assert(sender && sender->x >= 16 && sender->x < 22 && std::abs(sender->y - gotText->y) < 4);
+    assert(self && std::abs(self->x - sender->x) < 4 && std::abs(self->y - sentText->y) < 4);
+    const auto title = textPosition("Family", FONT_LARGE_LOCAL, ink);
+    const auto privateLabel = textPosition("Private", FONT_SMALL_LOCAL, secondaryInk);
+    assert(title && title->x >= 12 && title->x < 20 && title->y < 24);
+    assert(privateLabel && privateLabel->x > title->x + 70 && privateLabel->y < 43);
     assert(!textPosition("Private channel", FONT_SMALL_LOCAL));
-    assert(pixelAt(240, 26) == COLOR565(33, 34, 30));
-    assert(pixelAt(240, 27) == COLOR565(77, 76, 63));
-    assert(pixelAt(240, 28) == COLOR565(24, 25, 22));
-    assert(textPosition("Alex", FONT_SMALL_LOCAL));
-    assert(textPosition("Relayed on the mesh", FONT_SMALL_LOCAL));
-    const auto reply = textPosition("Reply", FONT_MEDIUM_LOCAL);
-    assert(reply && reply->x >= 347 && reply->y > 175);
-    assert(footerPixels(16, 230) == emptyLeft);
-    const auto replyPixels = footerPixels(360, 401);
-    assert(std::count(replyPixels.begin(), replyPixels.end(), COLOR565(36, 29, 19)) > 10);
+    assert(pixelAt(240, 42) == barInk && pixelAt(240, 43) == rule && pixelAt(240, 44) == paper);
+    const auto status = textPosition("Text relayed on mesh", FONT_SMALL_LOCAL, secondaryInk);
+    assert(status && std::abs(status->x - sentText->x) < 4 && status->y > sentText->y);
+    const auto reply = textPosition("Reply", FONT_MEDIUM_LOCAL, paper);
+    assert(reply && reply->x > 350 && reply->y > 186);
+    assert(pixelAt(360, 208) == accentInk);
+    assert(footerPixels(12, 230) == emptyLeft);
     for (const auto *label : {"From Alex", "From you", "Received", "Sent", "Quick reply"}) {
         assert(!textPosition(label, FONT_LARGE_LOCAL));
         assert(!textPosition(label, FONT_MEDIUM_LOCAL));
         assert(!textPosition(label, FONT_SMALL_LOCAL));
     }
-    const auto incomingFill = pixelAt(20, gotText->y);
-    const auto outgoingFill = pixelAt(450, sentText->y + 4);
-    const auto bodyFill = pixelAt(240, gotText->y);
-    const auto replyFill = pixelAt(356, reply->y + 3);
-    assert(incomingFill == COLOR565(49, 54, 58));
-    assert(outgoingFill == COLOR565(59, 63, 40));
-    assert(bodyFill == COLOR565(24, 25, 22));
-    assert(replyFill == COLOR565(241, 184, 91));
+    assert(pixelAt(8, gotText->y) == paper && pixelAt(450, gotText->y) == paper);
+    assert(pixelAt(7, sentText->y) == paper && pixelAt(8, sentText->y) == accentInk);
+    assert(pixelAt(11, sentText->y) == accentInk && pixelAt(12, sentText->y) == focusInk && pixelAt(450, sentText->y) == focusInk);
+    assert(!textPosition("NEW", FONT_SMALL_LOCAL));
     writePreview("chat.ppm");
 #endif
 }
@@ -383,22 +564,20 @@ void checkScrollingAndLayout()
     incoming("Latest marker");
     draw(Page::Chat);
     draw(Page::Chat);
-    assert(snapshot.follow && snapshot.maxScroll > 140 && snapshot.scroll == snapshot.maxScroll);
+    assert(snapshot.follow && snapshot.maxScroll > 52 && snapshot.scroll == snapshot.maxScroll);
     assert(snapshot.messages.front().heightPx > 150);
 #ifndef CONTROLLER_ONLY
     assert(textPosition("Latest marker", FONT_MEDIUM_LOCAL));
     assert(!textPosition("Oldest marker", FONT_MEDIUM_LOCAL));
     assertFooterHasNoInstructions();
-    const auto scrollingCue = footerPixels(16, 36);
-    assert(std::count(scrollingCue.begin(), scrollingCue.end(), COLOR565(198, 190, 165)) > 12);
-    assert(pixelAt(26, 199) == COLOR565(33, 34, 30));
-    assert(pixelAt(26, 192) == COLOR565(198, 190, 165));
-    assert(pixelAt(19, 199) == COLOR565(198, 190, 165));
-    assert(pixelAt(26, 206) == COLOR565(198, 190, 165));
-    assert(pixelAt(32, 196) == COLOR565(198, 190, 165));
-    assert(footerIsBlank(36, 230));
+    const auto scrollingCue = footerPixels(12, 32);
+    assert(std::count(scrollingCue.begin(), scrollingCue.end(), secondaryInk) > 12);
+    assert(pixelAt(22, 204) == barInk);
+    assert(pixelAt(22, 197) == secondaryInk && pixelAt(15, 204) == secondaryInk);
+    assert(pixelAt(22, 211) == secondaryInk && pixelAt(28, 201) == secondaryInk);
+    assert(footerIsBlank(32, 230));
     const auto reply = textPosition("Reply", FONT_MEDIUM_LOCAL);
-    assert(reply && reply->y > 175);
+    assert(reply && reply->y > 186);
 #endif
     previous(2);
     draw(Page::Chat);
@@ -411,7 +590,8 @@ void checkScrollingAndLayout()
     draw(Page::Chat);
     assert(!snapshot.follow && snapshot.scroll == 0);
 #ifndef CONTROLLER_ONLY
-    assert(textPosition("Oldest marker", FONT_MEDIUM_LOCAL));
+    const auto oldest = textPosition("Oldest marker", FONT_MEDIUM_LOCAL);
+    assert(oldest && pixelAt(8, oldest->y) == accentInk);
     assert(!textPosition("Latest marker", FONT_MEDIUM_LOCAL));
     assert(textPosition("Reply", FONT_MEDIUM_LOCAL) == reply);
 #endif
@@ -419,9 +599,10 @@ void checkScrollingAndLayout()
     draw(Page::Chat);
     assert(snapshot.unread && !snapshot.follow && snapshot.scroll == 0);
 #ifndef CONTROLLER_ONLY
+    assert(snapshot.messages.back().unread == UnreadState::Unread);
     assert(textPosition("New message below", FONT_SMALL_LOCAL));
     assertFooterHasNoInstructions();
-    assert(pixelAt(53, 202) == COLOR565(244, 196, 126));
+    assert(pixelAt(49, 207) == peachInk);
     assert(textPosition("Reply", FONT_MEDIUM_LOCAL) == reply);
     writePreview("history.ppm");
 #endif
@@ -440,9 +621,11 @@ void checkScrollingAndLayout()
     draw(Page::Chat);
     assert(snapshot.follow && !snapshot.unread && snapshot.scroll == snapshot.maxScroll);
 #ifndef CONTROLLER_ONLY
-    assert(textPosition("New arrival", FONT_MEDIUM_LOCAL));
+    const auto latest = textPosition("New arrival", FONT_MEDIUM_LOCAL);
+    assert(latest && pixelAt(8, latest->y) == accentInk);
+    assert(snapshot.messages.back().unread == UnreadState::Presented);
     assert(!textPosition("New message below", FONT_SMALL_LOCAL));
-    assert(footerPixels(16, 36) == scrollingCue && footerIsBlank(36, 230));
+    assert(footerPixels(12, 32) == scrollingCue && footerIsBlank(32, 230));
 #endif
     incoming("Queued after a new message");
     previous(2);
@@ -461,15 +644,15 @@ void checkTypingAndReconfiguration()
     input(INPUT_BROKER_BACK);
     select();
     draw(Page::Confirm);
-    assert(snapshot.draft == "Typing test" && snapshot.selected == 0);
+    assert(snapshot.draft == "Typing test" && snapshot.selected == 1);
     next();
     fakeCanned.failSend = true;
     select();
     draw(Page::Confirm);
     assert(snapshot.failed && fakeCanned.sent.size() == 1);
 #ifndef CONTROLLER_ONLY
-    const auto sendError = textPosition("Could not send", FONT_SMALL_LOCAL);
-    assert(sendError && sendError->x >= 99 && sendError->y > 176);
+    const auto sendError = textPosition("Could not send", FONT_SMALL_LOCAL, ink);
+    assert(sendError && sendError->x >= 95 && sendError->x < 110 && sendError->y > 186);
 #endif
     fakeCanned.failSend = false;
     select();
@@ -543,10 +726,8 @@ void checkNotifications()
     assert(textPosition("Sound", FONT_MEDIUM_LOCAL));
     const auto current = textPosition("Current", FONT_SMALL_LOCAL);
     assert(current && std::abs(current->y - vibrate->y) < 7);
-    assert(pixelAt(240, 83) == COLOR565(63, 52, 38));
-    assert(pixelAt(240, 67) == COLOR565(241, 184, 91));
-    assert(pixelAt(21, 83) == COLOR565(241, 184, 91));
-    assert(pixelAt(240, 49) == COLOR565(44, 45, 39));
+    assert(pixelAt(240, 85) == focusInk && pixelAt(240, 78) == rule);
+    assert(pixelAt(12, 85) == accentInk && pixelAt(240, 55) == paper);
     writePreview("notifications.ppm");
 #endif
     previous();
@@ -563,7 +744,7 @@ void checkNotifications()
     assert(snapshot.settingsFailed && savedMode == alerts::Mode::Off && snapshot.alertMode == 0 && saveAttempts == 2);
 #ifndef CONTROLLER_ONLY
     const auto settingsError = textPosition("Could not save", FONT_SMALL_LOCAL);
-    assert(settingsError && settingsError->x >= 99 && settingsError->y > 176);
+    assert(settingsError && settingsError->x >= 90 && settingsError->y > 186);
 #endif
     failSettings = false;
     select();
@@ -589,40 +770,37 @@ void checkControlCues()
 {
     freshChat();
 #ifndef CONTROLLER_ONLY
-    const auto empty = footerPixels(16, 230);
+    const auto empty = footerPixels(12, 230);
 #endif
     select();
     draw(Page::Reply);
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
-    const auto menu = footerPixels(16, 230);
+    const auto menu = footerPixels(12, 230);
+    const auto menuControls = footerPixels(12, 88);
     assert(menu != empty);
-    const auto turn = footerPixels(16, 36);
-    assert(std::count(turn.begin(), turn.end(), COLOR565(198, 190, 165)) > 12);
-    assert(footerIsBlank(36, 48));
-    assert(pixelAt(48, 199) == COLOR565(198, 190, 165));
-    assert(pixelAt(75, 201) == COLOR565(198, 190, 165));
-    assert(pixelAt(440, 43) == COLOR565(255, 210, 135));
-    assert(pixelAt(436, 50) == COLOR565(255, 210, 135));
-    assert(pixelAt(440, 53) == COLOR565(255, 210, 135));
-    assert(pixelAt(440, 58) == COLOR565(63, 52, 38));
-    assert(pixelAt(440, 77) == COLOR565(44, 45, 39));
+    const auto turn = footerPixels(12, 32);
+    assert(std::count(turn.begin(), turn.end(), secondaryInk) > 12);
+    assert(footerIsBlank(32, 44));
+    assert(pixelAt(44, 204) == secondaryInk && pixelAt(71, 206) == secondaryInk);
+    assert(pixelAt(443, 57) == accentInk && pixelAt(12, 61) == accentInk);
+    assert(pixelAt(240, 61) == focusInk && pixelAt(240, 85) == paper);
 #endif
     select();
     draw(Page::Quick);
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
-    assert(footerPixels(16, 230) == menu);
+    assert(footerPixels(12, 230) == menu);
 #endif
     const auto *presets = fakeCanned.presets;
     fakeCanned.presets = "Only reply";
     draw(Page::Quick);
     assert(snapshot.presets.size() == 1);
 #ifndef CONTROLLER_ONLY
-    const auto backOnly = footerPixels(16, 230);
+    const auto backOnly = footerPixels(12, 230);
+    const auto backOnlyControls = footerPixels(12, 61);
     assert(backOnly != menu && backOnly != empty);
-    assert(pixelAt(16, 199) == COLOR565(198, 190, 165));
-    assert(pixelAt(43, 201) == COLOR565(198, 190, 165));
+    assert(pixelAt(12, 204) == secondaryInk && pixelAt(39, 206) == secondaryInk);
 #endif
     fakeCanned.presets = presets;
 
@@ -633,7 +811,8 @@ void checkControlCues()
     draw(Page::Compose);
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
-    assert(footerPixels(16, 230) == backOnly);
+    assert(footerPixels(12, 61) == backOnlyControls);
+    assert(textPosition("Hold Space for emoji", FONT_SMALL_LOCAL));
     const auto disabledReview = footerPixels(350, 465);
     assert(!textPosition("Review", FONT_MEDIUM_LOCAL));
 #endif
@@ -645,21 +824,21 @@ void checkControlCues()
     draw(Page::Compose);
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
-    assert(footerPixels(16, 230) != backOnly);
-    assert(pixelAt(16, 199) == COLOR565(198, 190, 165));
-    assert(pixelAt(43, 201) == COLOR565(33, 34, 30));
+    assert(footerPixels(12, 61) != backOnlyControls);
+    assert(pixelAt(12, 204) == secondaryInk && pixelAt(39, 206) == barInk);
     assert(footerPixels(350, 465) != disabledReview);
     const auto review = textPosition("Review", FONT_MEDIUM_LOCAL);
-    assert(review && review->x > 345 && review->y > 176);
+    assert(review && review->x > 345 && review->y > 186);
 #endif
     select();
     draw(Page::Confirm);
-    assert(snapshot.selected == 0 && fakeCanned.sent.size() == sent);
+    assert(snapshot.selected == 1 && fakeCanned.sent.size() == sent);
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
-    assert(footerPixels(16, 36) == turn);
-    assert(footerIsBlank(36, 48));
-    assert(footerPixels(16, 230) == menu);
+    assert(footerPixels(12, 32) == turn);
+    assert(footerIsBlank(32, 44));
+    assert(footerPixels(12, 88) == menuControls);
+    assert(textPosition("Location off", FONT_SMALL_LOCAL));
 #endif
     next();
     draw(Page::Confirm);
@@ -675,7 +854,28 @@ void checkControlCues()
     draw(Page::Notifications);
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
-    assert(footerPixels(16, 230) == menu);
+    assert(footerPixels(12, 230) == menu);
+#endif
+}
+
+void checkStockOverlay()
+{
+#ifndef CONTROLLER_ONLY
+    freshChat();
+    type("Meet at the gate");
+    draw(Page::Compose);
+    fakeScreen.overlayShowing = true;
+    draw(Page::Compose);
+    assert(!display.usesFamilyFrame);
+    assert(std::all_of(display.pixels.begin(), display.pixels.end(), [](uint16_t pixel) { return pixel == 0 || pixel == 0xffff; }));
+    assert(pixelAt(4, 5) == 0 && pixelAt(240, 60) == 0);
+    assert(textPosition("Meet at the gate", FONT_MEDIUM_LOCAL, 0xffff));
+    const auto review = textPosition("Review", FONT_MEDIUM_LOCAL, 0);
+    assert(review && review->y > 186 && pixelAt(356, 190) == 0xffff);
+    writePreview("stock-overlay.ppm");
+    fakeScreen.overlayShowing = false;
+    draw(Page::Compose);
+    ui::resetToHome();
 #endif
 }
 
@@ -686,12 +886,11 @@ void checkBattery()
     assert(snapshot.batteryPercent == 78 && !snapshot.charging);
 #ifndef CONTROLLER_ONLY
     const auto status = textPosition("78%", FONT_SMALL_LOCAL);
-    assert(status && status->x > 360 && status->y < 27);
-    assert(pixelAt(438, 13) == COLOR565(198, 190, 165));
-    assert(pixelAt(455, 13) == COLOR565(33, 34, 30));
+    assert(status && status->x > 360 && status->y < 36);
+    assert(pixelAt(442, 22) == secondaryInk && pixelAt(462, 22) == barInk);
     const auto batteryRegion = []() {
         std::vector<uint16_t> pixels;
-        for (int y = 0; y < 27; ++y)
+        for (int y = 0; y < 44; ++y)
             for (int x = 360; x < display.getWidth(); ++x)
                 pixels.push_back(pixelAt(x, y));
         return pixels;
@@ -705,7 +904,7 @@ void checkBattery()
     const auto charging = batteryRegion();
     assert(charging != normal);
     assert(textPosition("Charging 78%", FONT_SMALL_LOCAL));
-    assert(pixelAt(438, 13) == COLOR565(241, 184, 91));
+    assert(pixelAt(442, 22) == ink);
 #endif
     fakePower.charging = false;
     fakePower.batteryPercent = 12;
@@ -713,8 +912,7 @@ void checkBattery()
     assert(snapshot.batteryPercent == 12 && !snapshot.charging);
 #ifndef CONTROLLER_ONLY
     assert(textPosition("12%", FONT_SMALL_LOCAL));
-    assert(pixelAt(438, 13) == COLOR565(247, 163, 117));
-    assert(pixelAt(442, 13) == COLOR565(33, 34, 30));
+    assert(pixelAt(441, 22) == ink && pixelAt(446, 22) == barInk);
 #endif
     fakePower.hasBattery = false;
     draw(Page::Chat);
@@ -741,8 +939,9 @@ void checkBattery()
     powerStatus = &fakePower;
     select();
     draw(Page::Reply);
+    assert(snapshot.batteryPercent == 78);
 #ifndef CONTROLLER_ONLY
-    assert(!textPosition("78%", FONT_SMALL_LOCAL));
+    assert(batteryRegion() == normal);
 #endif
     input(INPUT_BROKER_BACK);
     draw(Page::Chat);
@@ -834,30 +1033,78 @@ void checkReviewCannotBeSkipped()
     freshChat();
     const auto sends = fakeCanned.sent.size();
     type("Never send unseen");
-    select();
-    next();
-    select();
-    draw(Page::Compose);
+    const auto enterOpening = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, enterOpening);
+    const auto wheelBeforePaint = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, wheelBeforePaint);
+    draw(false);
+    assert(snapshot.page == Page::Confirm && snapshot.selected == 1 && fakeCanned.sent.size() == sends);
+    const auto beforeTransfer = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, beforeTransfer);
+    uint32_t enterDrainedAtTransfer = 0;
+    static uint32_t *captured = nullptr;
+    captured = &enterDrainedAtTransfer;
+    ui::onFramePresented([] {
+        *captured = PagerSelectPress::issue();
+        return true;
+    });
+    captured = nullptr;
+    for (const auto press : {enterOpening, wheelBeforePaint, beforeTransfer, enterDrainedAtTransfer, uint32_t{0}})
+        input(INPUT_BROKER_SELECT, 0, press);
     assert(fakeCanned.sent.size() == sends);
-    select();
+
     fakeScreen.overlayShowing = true;
     draw(Page::Confirm);
-    next();
+    const auto pressDuringOverlay = PagerSelectPress::issue();
     select();
     fakeScreen.overlayShowing = false;
-    draw(Page::Compose);
-    assert(fakeCanned.sent.size() == sends);
+    input(INPUT_BROKER_SELECT, 0, pressDuringOverlay);
+    draw(false);
+    ui::onFramePresented([] { return false; });
     select();
     draw(Page::Confirm);
+    input(INPUT_BROKER_SELECT, 0, pressDuringOverlay);
+    assert(fakeCanned.sent.size() == sends);
+
+    previous();
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 0 && fakeCanned.sent.size() == sends);
     next();
+    const auto beforeSelectionPaint = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, beforeSelectionPaint);
     draw(Page::Confirm);
     assert(snapshot.selected == 1);
+    input(INPUT_BROKER_SELECT, 0, beforeSelectionPaint);
     assert(!ui::handleInputEvent({"UserButton", INPUT_BROKER_SELECT, 0, 0, 0}));
-    draw(Page::Confirm);
-    assert(snapshot.selected == 1 && fakeCanned.sent.size() == sends);
-    input(INPUT_BROKER_CANCEL);
+    input(INPUT_BROKER_BACK);
     draw(Page::Compose);
+    assert(fakeCanned.sent.size() == sends && snapshot.draft == "Never send unseen");
+
+    select();
+    draw(Page::Confirm);
+    previous();
+    draw(Page::Confirm);
+    select();
+    draw(Page::Compose);
+    const auto wheelOpening = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, wheelOpening);
+    draw(Page::Confirm);
+    assert(snapshot.selected == 1);
+    input(INPUT_BROKER_SELECT, 0, wheelOpening);
+    fakeCanned.failSend = true;
+    const auto failedAttempt = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, failedAttempt);
+    draw(Page::Confirm);
+    assert(snapshot.failed && fakeCanned.sent.size() == sends);
+    fakeCanned.failSend = false;
+    input(INPUT_BROKER_SELECT, 0, failedAttempt);
     assert(fakeCanned.sent.size() == sends);
+    const auto secondPress = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, secondPress);
+    draw(Page::Chat);
+    input(INPUT_BROKER_SELECT, 0, secondPress);
+    assert(fakeCanned.sent.size() == sends + 1 && fakeCanned.sent.back() == "Never send unseen");
 }
 
 void checkEdgePayloads()
@@ -878,11 +1125,25 @@ void checkEdgePayloads()
     assert(textPosition("Left edge It's safe", FONT_MEDIUM_LOCAL));
     assert(textPosition("caf\xe9", FONT_MEDIUM_LOCAL));
     assert(textPosition("Unknown ?", FONT_MEDIUM_LOCAL));
+    const auto thumbLabel = textPosition("Thumb", FONT_MEDIUM_LOCAL, ink);
+    assert(thumbLabel);
+    std::set<uint16_t> thumbColors;
+    for (int y = thumbLabel->y - 4; y < thumbLabel->y + 16; ++y) {
+        for (int x = thumbLabel->x + 30; x < thumbLabel->x + 65; ++x) {
+            const auto pixel = pixelAt(x, y);
+            if (pixel != paper && pixel != ink && pixel != rule)
+                thumbColors.insert(pixel);
+        }
+    }
+    assert(thumbColors.size() >= 4);
+    writePreview("emoji.ppm");
+    fakeScreen.overlayShowing = true;
+    draw(Page::Chat);
     const auto *thumb = graphics::EmoteRenderer::findEmoteByLabel("\U0001F44D");
     assert(thumb);
-    const auto position = emotePosition(*thumb);
-    assert(position && position->x > 65 && position->x < 115);
-    writePreview("emoji.ppm");
+    const auto position = emotePosition(*thumb, std::min<int>(thumb->height, FONT_MEDIUM_LOCAL[1] - 2));
+    assert(position && position->x > thumbLabel->x + 30 && position->x < thumbLabel->x + 65);
+    fakeScreen.overlayShowing = false;
 #endif
     const std::string start = "Begin ";
     const std::string end = " EndMarker";
@@ -891,12 +1152,617 @@ void checkEdgePayloads()
     assert(snapshot.draft.size() == MAX_TEXT_LENGTH && snapshot.draft.substr(snapshot.draft.size() - end.size()) == end);
     select();
     draw(Page::Confirm);
-    assert(snapshot.selected == 0);
+    assert(snapshot.selected == 1);
 #ifndef CONTROLLER_ONLY
     writePreview("review.ppm");
     assert(textPosition("Begin", FONT_SMALL_LOCAL));
     assert(textPosition("EndMarker", FONT_SMALL_LOCAL));
 #endif
+}
+
+void checkLocationControls()
+{
+    freshChat();
+    select();
+    next(4);
+    draw(Page::Reply);
+    assert(snapshot.selected == static_cast<int>(ReplyOption::ShareLocation));
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Find Family", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Share location on send", FONT_MEDIUM_LOCAL));
+#endif
+    select();
+    draw(Page::ShareLocation);
+    assert(snapshot.selected == 0 && !snapshot.sharing && !sharing && findingChanges.empty());
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Off", FONT_MEDIUM_LOCAL));
+    assert(textPosition("On", FONT_MEDIUM_LOCAL));
+    writePreview("share-location.ppm");
+#endif
+    next();
+    failShareSave = true;
+    select();
+    draw(Page::ShareLocation);
+    assert(snapshot.settingsFailed && !snapshot.sharing);
+    failShareSave = false;
+    select();
+    draw(Page::Reply);
+    assert(sharing && findingChanges == std::vector<bool>{true});
+#ifndef CONTROLLER_ONLY
+    const auto earlyFix = textPosition("GPS fix 4s old", FONT_SMALL_LOCAL, secondaryInk);
+    const auto battery = textPosition("78%", FONT_SMALL_LOCAL, secondaryInk);
+    assert(earlyFix && battery && earlyFix->x > 240 && earlyFix->x + 60 < battery->x && earlyFix->y < 38);
+#endif
+    select();
+    draw(Page::ShareLocation);
+    assert(snapshot.selected == 1 && snapshot.sharing);
+    input(INPUT_BROKER_CANCEL);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Chat);
+    assert((findingChanges == std::vector<bool>{true, false}));
+
+    type("Waiting by the gate");
+    draw(Page::Compose);
+    assert((findingChanges == std::vector<bool>{true, false, true}));
+    input(INPUT_BROKER_ANYKEY, INPUT_BROKER_MSG_EMOTE_LIST);
+    draw(Page::Emoji);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Compose);
+    assert(snapshot.draft == "Waiting by the gate" && snapshot.location == LocationStatus::Ready);
+    assert((findingChanges == std::vector<bool>{true, false, true}));
+    ui::setScreenAwake(false);
+    ui::setScreenAwake(true);
+    assert((findingChanges == std::vector<bool>{true, false, true, false, true}));
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::Ready && snapshot.gpsFixAgeMs == 4062 && findingChanges.size() == 5);
+#ifndef CONTROLLER_ONLY
+    const auto status = textPosition("GPS fix 4s old", FONT_SMALL_LOCAL);
+    assert(status && status->x < 235 && status->y > 186);
+#endif
+    next();
+    fakeCanned.failSend = true;
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.failed && attachments == 0);
+    fakeCanned.failSend = false;
+    select();
+    draw(Page::Chat);
+    assert(attachments == 1 && snapshot.messages.back().packetId == attachedToText);
+    assert(snapshot.messages.back().location == LocationStatus::Queued);
+    assert(radioQueries == std::vector<uint32_t>{attachedToText} && !findingChanges.back());
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Location queued for radio", FONT_SMALL_LOCAL));
+#endif
+    ui::onDelivery(attachedToText, true);
+    draw(Page::Chat);
+    assert(snapshot.messages.back().delivery == Delivery::Relayed && snapshot.messages.back().location == LocationStatus::Queued);
+    radioStatuses.at(attachedToText) = location::ShareStatus::Transmitted;
+    draw(Page::Chat);
+    assert(snapshot.messages.back().location == LocationStatus::Transmitted);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Text relayed on mesh", FONT_SMALL_LOCAL));
+    assert(textPosition("Location sent over radio", FONT_SMALL_LOCAL));
+#endif
+    const auto queriesAfterTransmit = radioQueries.size();
+    draw(Page::Chat);
+    assert(radioQueries.size() == queriesAfterTransmit);
+
+    select();
+    select();
+    draw(Page::Quick);
+    assert(findingChanges.back());
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 1);
+    previewStatus = location::ShareStatus::NoFix;
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::NoFix && snapshot.gpsFixAgeMs == UINT32_MAX);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Looking for GPS", FONT_SMALL_LOCAL));
+#endif
+    previewStatus = location::ShareStatus::Stale;
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::Stale);
+    previewStatus = location::ShareStatus::Blocked;
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::Blocked);
+    previewStatus = location::ShareStatus::GpsDisabled;
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::GpsDisabled);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("GPS disabled", FONT_SMALL_LOCAL));
+#endif
+    sentStatus = location::ShareStatus::NoFix;
+    select();
+    draw(Page::Chat);
+    assert(attachments == 2 && snapshot.messages.back().location == LocationStatus::NoFix);
+    assert(radioQueries.size() == queriesAfterTransmit && !findingChanges.back());
+
+    sentStatus = location::ShareStatus::Queued;
+    for (const auto outcome : {location::ShareStatus::TxFailed, location::ShareStatus::TxUnconfirmed}) {
+        type("On the way");
+        select();
+        draw(Page::Confirm);
+        next();
+        select();
+        draw(Page::Chat);
+        assert(snapshot.messages.back().location == LocationStatus::Queued);
+        radioStatuses.at(attachedToText) = outcome;
+        draw(Page::Chat);
+        const auto expected = outcome == location::ShareStatus::TxFailed ? LocationStatus::TxFailed : LocationStatus::TxUnconfirmed;
+        assert(snapshot.messages.back().location == expected);
+#ifndef CONTROLLER_ONLY
+        const auto label = outcome == location::ShareStatus::TxFailed ? "Location radio send failed" : "Location radio send unconfirmed";
+        assert(textPosition(label, FONT_SMALL_LOCAL));
+#endif
+    }
+
+    select();
+    next(4);
+    select();
+    previous();
+    select();
+    draw(Page::Reply);
+    assert(!sharing);
+    input(INPUT_BROKER_BACK);
+    type("Text only");
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.location == LocationStatus::Off);
+    next();
+    select();
+    draw(Page::Chat);
+    assert(attachments == 4 && snapshot.messages.back().location == LocationStatus::Off && !findingChanges.back());
+}
+
+void checkFindFamily()
+{
+    findingChanges.clear();
+    freshChat();
+    select();
+    next(3);
+    select();
+    draw(Page::FindFamily);
+    assert(findingChanges == std::vector<bool>{true});
+    assert(snapshot.locations.empty() && !snapshot.ownFresh);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("No Family locations yet", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Share a location from another Family radio.", FONT_SMALL_LOCAL));
+    assert(textPosition("Head to your agreed meetup spot.", FONT_SMALL_LOCAL, secondaryInk));
+    assert(textPosition("No current GPS fix", FONT_SMALL_LOCAL));
+    assert(textPosition("Find Family", FONT_LARGE_LOCAL, ink));
+#endif
+    receiveState = location::ReceiveStatus::TimeRequired;
+    locationTimeReady = false;
+    draw(Page::FindFamily);
+    assert(!snapshot.locationTimeReady && snapshot.receiveStatus == location::ReceiveStatus::TimeRequired);
+#ifndef CONTROLLER_ONLY
+    const auto waiting = textPosition("Waiting for GPS time", FONT_SMALL_LOCAL);
+    assert(waiting && waiting->x < 50 && waiting->y > 55 && waiting->y < 140);
+    assert(textPosition("Enable GPS and move into open sky.", FONT_SMALL_LOCAL));
+    assert(!textPosition("No current GPS fix", FONT_SMALL_LOCAL));
+    assert(!textPosition("Share a location from another Family radio.", FONT_SMALL_LOCAL));
+    writePreview("find-family-empty.ppm");
+#endif
+    locationTimeReady = true;
+    draw(Page::FindFamily);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Ready for a fresh fix", FONT_SMALL_LOCAL));
+#endif
+    constexpr struct {
+        location::ReceiveStatus state;
+        const char *status;
+        const char *hint;
+    } diagnosticCases[]{
+        {location::ReceiveStatus::Blocked, "Family position blocked", "Use a unique Family key and turn off Family MQTT."},
+        {location::ReceiveStatus::TimestampRejected, "Fix time rejected", "Send a fresh fix and check the sender's clock."},
+        {location::ReceiveStatus::MissingFix, "Sender has no usable fix", "Check the sender's radio GPS or phone location."},
+    };
+    for (const auto &diagnostic : diagnosticCases) {
+        receiveState = diagnostic.state;
+        draw(Page::FindFamily);
+        assert(snapshot.receiveStatus == diagnostic.state);
+#ifndef CONTROLLER_ONLY
+        const auto status = textPosition(diagnostic.status, FONT_SMALL_LOCAL);
+        assert(status && status->x < 50 && status->y > 55 && status->y < 140);
+        assert(textPosition(diagnostic.hint, FONT_SMALL_LOCAL));
+        assert(!textPosition("No current GPS fix", FONT_SMALL_LOCAL));
+#endif
+    }
+    const int queriesWhileEmpty = receiveQueries;
+
+    const auto previousNodeCount = db.nodes.size();
+    meshtastic_NodeInfoLite mia;
+    mia.num = 2;
+    std::strcpy(mia.user.long_name, "Mia");
+    db.nodes.push_back(mia);
+    meshtastic_NodeInfoLite jordan;
+    jordan.num = 3;
+    std::strcpy(jordan.user.long_name, "Jordan");
+    db.nodes.push_back(jordan);
+    const std::string fourthName = "A fourth family member";
+    meshtastic_NodeInfoLite fourth;
+    fourth.num = 4;
+    std::strcpy(fourth.user.long_name, fourthName.c_str());
+    db.nodes.push_back(fourth);
+    fixes = {{1, 10, false, true, 460, "NE", 8}, {2, 615, true, true, 50, "S", 609},
+             {3, 45, false, true, 952, "N", 34}, {4, 28, false, true, 1496, "W", 27}};
+    draw(Page::FindFamily);
+    assert(snapshot.locations.size() == 4 && snapshot.locations[0].distance.empty() && snapshot.locations[0].bearing.empty());
+    assert(receiveQueries == queriesWhileEmpty && snapshot.receiveStatus == location::ReceiveStatus::Waiting);
+
+    ownFresh = true;
+    draw(Page::FindFamily);
+    assert(snapshot.ownFresh && snapshot.locations[0].distance == "460 m NE" && snapshot.locations[0].bearing == "NE");
+    assert(snapshot.locations[1].distance == "50 m S" && snapshot.locations[1].age == "Stale | 10 min ago");
+    fixes[2].ageSeconds = UINT32_MAX;
+    fixes[2].stale = true;
+    fixes[2].reportAgeSeconds = 600;
+    draw(Page::FindFamily);
+    assert(snapshot.locations[2].distance == "952 m N" && snapshot.locations[2].age == "Fix time unknown | At least 10 min old");
+#ifndef CONTROLLER_ONLY
+    const auto alex = textPosition("Alex", FONT_MEDIUM_LOCAL);
+    const auto range = textPosition("460 m NE", FONT_LARGE_LOCAL);
+    const auto staleRange = textPosition("50 m S", FONT_LARGE_LOCAL);
+    const auto historicalRange = textPosition("952 m N", FONT_LARGE_LOCAL);
+    const auto lastReport = textPosition("Last report", FONT_SMALL_LOCAL);
+    const auto staleAge = textPosition("Stale | 10 min ago", FONT_SMALL_LOCAL);
+    assert(!textPosition("Head to your agreed meetup spot.", FONT_SMALL_LOCAL, secondaryInk));
+    assert(alex && range && alex->x < 50 && range->x > 300 && range->y >= 48 && range->y < 70);
+    assert(staleRange && historicalRange && range->y < staleRange->y && staleRange->y < historicalRange->y);
+    assert(lastReport && staleAge && lastReport->x > 300 && staleAge->x < 50);
+    assert(lastReport->y > staleRange->y && lastReport->y < historicalRange->y);
+    assert(textPosition("Fix time unknown | At least 10 min old", FONT_SMALL_LOCAL));
+    assert(!textPosition(fourthName, FONT_MEDIUM_LOCAL));
+    assert(textPosition("Find Family", FONT_LARGE_LOCAL, ink));
+    const auto north = textPosition("N", FONT_SMALL_LOCAL, secondaryInk);
+    assert(north && north->x > 440 && north->y >= 48 && north->y < 63);
+    assert(pixelAt(457, 67) == accentInk); // Northeast on the first row.
+    assert(pixelAt(451, 123) == peachInk); // South on the stale row.
+    assert(pixelAt(451, 155) == peachInk); // North on the untimed row.
+    writePreview("find-family.ppm");
+#endif
+    fixes[2].reportAgeSeconds = 0;
+    draw(Page::FindFamily);
+    assert(snapshot.locations[2].distance == "952 m N" && snapshot.locations[2].age == "Fix time unknown | Heard just now");
+    ownFresh = false;
+    draw(Page::FindFamily);
+    assert(std::all_of(snapshot.locations.begin(), snapshot.locations.end(), [](const auto &member) {
+        return member.distance.empty() && member.bearing.empty();
+    }));
+#ifndef CONTROLLER_ONLY
+    const auto noFix = textPosition("No current GPS fix", FONT_SMALL_LOCAL);
+    assert(noFix && noFix->x > 300 && noFix->y >= 196);
+    assert(!textPosition("Last report", FONT_SMALL_LOCAL));
+    assert(!textPosition("460 m NE", FONT_LARGE_LOCAL));
+    assert(pixelAt(457, 67) == paper);
+    assert(textPosition("Fix time unknown | Heard just now", FONT_SMALL_LOCAL));
+    writePreview("find-family-no-fix.ppm");
+#endif
+    ownFresh = true;
+    fixes[0].distanceMeters = 219;
+    fixes[0].direction = "";
+    draw(Page::FindFamily);
+    assert(snapshot.locations[0].distance == "219 m" && snapshot.locations[0].bearing.empty());
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("219 m", FONT_LARGE_LOCAL));
+    assert(pixelAt(451, 67) == paper);
+#endif
+    fixes[0].direction = "N";
+    draw(Page::FindFamily);
+    assert(snapshot.locations[0].distance == "219 m N");
+    next();
+    draw(Page::FindFamily);
+    assert(snapshot.selected == 1);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition(fourthName, FONT_MEDIUM_LOCAL));
+    assert(!textPosition("Alex", FONT_MEDIUM_LOCAL));
+    const auto fourthRange = textPosition("1.4 km W", FONT_LARGE_LOCAL, ink);
+    const std::string longName(27, 'W');
+    std::strcpy(db.nodes.back().user.long_name, longName.c_str());
+    draw(Page::FindFamily);
+    const auto clippedNameStart = textPosition("WWWW", FONT_MEDIUM_LOCAL, ink);
+    assert(fourthRange && clippedNameStart && clippedNameStart->x < 40 && std::abs(clippedNameStart->y - fourthRange->y) < 12);
+    assert(textPosition("1.4 km W", FONT_LARGE_LOCAL, ink) == fourthRange);
+    assert(!textPosition(longName, FONT_MEDIUM_LOCAL));
+#endif
+    ui::setScreenAwake(false);
+    ui::setScreenAwake(true);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Reply);
+    assert((findingChanges == std::vector<bool>{true, false, true, false}));
+    select();
+    draw(Page::FindFamily);
+    ++channels.slots[2].settings.psk.bytes[0];
+    draw(Page::Chat);
+    assert((findingChanges == std::vector<bool>{true, false, true, false, true, false}));
+    fixes.clear();
+    db.nodes.resize(previousNodeCount);
+    ownFresh = false;
+    receiveState = location::ReceiveStatus::Waiting;
+}
+
+void checkHome()
+{
+    freshChat();
+    sharing = false;
+    findingChanges.clear();
+    const auto sentBefore = fakeCanned.sent.size();
+    const auto attachmentsBefore = attachments;
+    const auto radioQueriesBefore = radioQueries.size();
+    assert(!snapshot.home.saved && homeSaveCalls == 0 && homeClearCalls == 0);
+
+    select();
+    next(static_cast<int>(ReplyOption::Settings));
+    draw(Page::Reply);
+    assert(snapshot.selected == static_cast<int>(ReplyOption::Settings));
+    select();
+    draw(Page::Settings);
+    assert(findingChanges.empty());
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Settings", FONT_LARGE_LOCAL));
+    assert(textPosition("Home", FONT_MEDIUM_LOCAL));
+#endif
+    select();
+    draw(Page::Home);
+    assert(!snapshot.home.saved && snapshot.selected == 0 && findingChanges == std::vector<bool>{true});
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Save current location", FONT_MEDIUM_LOCAL));
+    writePreview("home-unset.ppm");
+#endif
+    select();
+    draw(Page::Home);
+    assert(snapshot.homeIssue == HomeIssue::NoFix && homeSaveCalls == 0);
+    localHomeFix = home::Fix::Stale;
+    select();
+    draw(Page::Home);
+    assert(snapshot.homeIssue == HomeIssue::Stale && homeSaveCalls == 0);
+    localHomeFix = home::Fix::Disabled;
+    select();
+    draw(Page::Home);
+    assert(snapshot.homeIssue == HomeIssue::GpsDisabled && homeSaveCalls == 0);
+
+    localHomeFix = home::Fix::Ready;
+    const auto opened = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, opened);
+    draw(Page::HomeConfirm);
+    assert(snapshot.homeAction == HomeAction::Save && snapshot.selected == 0);
+    input(INPUT_BROKER_SELECT, 0, opened);
+    draw(Page::HomeConfirm);
+    next();
+    const auto beforePaint = PagerSelectPress::issue();
+    draw(Page::HomeConfirm);
+    assert(snapshot.selected == 1);
+    input(INPUT_BROKER_SELECT, 0, beforePaint);
+    input(INPUT_BROKER_SELECT);
+    draw(Page::HomeConfirm);
+    assert(homeSaveCalls == 0);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Home);
+    assert(!snapshot.home.saved && homeSaveCalls == 0);
+
+    const auto reviewHomeAction = [] {
+        select();
+        draw(Page::HomeConfirm);
+        assert(snapshot.selected == 0);
+        next();
+        draw(Page::HomeConfirm);
+        assert(snapshot.selected == 1);
+    };
+    reviewHomeAction();
+    localHomeFix = home::Fix::Stale;
+    select();
+    draw(Page::Home);
+    assert(!snapshot.home.saved && snapshot.homeIssue == HomeIssue::Stale && homeSaveCalls == 1);
+
+    localHomeFix = home::Fix::Ready;
+    homeSaveFails = true;
+    reviewHomeAction();
+    select();
+    draw(Page::Home);
+    assert(!snapshot.home.saved && snapshot.homeIssue == HomeIssue::SaveFailed && homeSaveCalls == 2);
+
+    homeSaveFails = false;
+    reviewHomeAction();
+    const auto savedBy = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, savedBy);
+    draw(Page::Home);
+    assert(snapshot.home.saved && snapshot.home.nearby && savedHomeRevision == 3 && homeSaveCalls == 3);
+    input(INPUT_BROKER_SELECT, 0, savedBy);
+    draw(Page::HomeConfirm);
+    assert(snapshot.homeAction == HomeAction::Replace && snapshot.selected == 0 && homeSaveCalls == 3);
+    input(INPUT_BROKER_CANCEL);
+    draw(Page::Home);
+
+    homeRangeMeters = 320;
+    draw(Page::Home);
+    assert(snapshot.homeDistance == "320 m NW" && !snapshot.home.nearby);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Replace with current location", FONT_MEDIUM_LOCAL));
+#endif
+    localHomeFix = home::Fix::NoFix;
+    draw(Page::Home);
+    assert(snapshot.home.saved && !snapshot.home.hasDistance && snapshot.homeDistance.empty());
+
+    localHomeFix = home::Fix::Ready;
+    reviewHomeAction();
+    assert(snapshot.homeAction == HomeAction::Replace);
+    select();
+    draw(Page::Home);
+    assert(snapshot.home.saved && snapshot.home.nearby && savedHomeRevision == 4 && homeSaveCalls == 4);
+
+    input(INPUT_BROKER_BACK);
+    draw(Page::Settings);
+    assert((findingChanges == std::vector<bool>{true, false}));
+    input(INPUT_BROKER_BACK);
+    draw(Page::Reply);
+    previous(static_cast<int>(ReplyOption::Settings) - static_cast<int>(ReplyOption::FindFamily));
+    select();
+    meshtastic_NodeInfoLite mia;
+    mia.num = 14;
+    std::strcpy(mia.user.long_name, "Mia");
+    db.nodes.push_back(mia);
+    fixes = {{1, 18, false, true, 85, "NE"}, {14, 42, false, true, 250, "S"},
+             {15, 62, false, false, 0, ""}, {16, 93, false, false, 0, ""}};
+    homeRangeMeters = 320;
+    ownFresh = true;
+    draw(Page::FindFamily);
+    assert(snapshot.home.saved && snapshot.home.hasDistance && snapshot.locations.size() == 4);
+#ifndef CONTROLLER_ONLY
+    const auto pin = textPosition("Home", FONT_MEDIUM_LOCAL, ink);
+    const auto range = textPosition("320 m NW", FONT_LARGE_LOCAL, accentInk);
+    const auto peer = textPosition("Alex", FONT_MEDIUM_LOCAL, ink);
+    assert(pin && range && peer && pin->y < 90 && range->y < 90 && peer->y > 92);
+    assert(pixelAt(445, 67) == accentInk);
+    assert(!textPosition("No current GPS fix", FONT_SMALL_LOCAL));
+    writePreview("home-saved.ppm");
+#endif
+    localHomeFix = home::Fix::NoFix;
+    ownFresh = false;
+    draw(Page::FindFamily);
+    assert(snapshot.home.saved && !snapshot.home.hasDistance);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Seeking GPS", FONT_MEDIUM_LOCAL, peachInk));
+    assert(!textPosition("320 m NW", FONT_LARGE_LOCAL, accentInk));
+    assert(pixelAt(445, 67) == barInk);
+    writePreview("home-seeking.ppm");
+#endif
+    next(10);
+    draw(Page::FindFamily);
+    assert(snapshot.selected == 2 && findVisibleRows(snapshot.home.saved) == 2);
+    fixes.clear();
+    db.nodes.pop_back();
+    input(INPUT_BROKER_BACK);
+    draw(Page::Reply);
+    next(static_cast<int>(ReplyOption::Settings) - static_cast<int>(ReplyOption::FindFamily));
+    select();
+    draw(Page::Settings);
+    select();
+    draw(Page::Home);
+    assert(snapshot.home.saved && snapshot.selected == 0);
+
+    localHomeFix = home::Fix::NoFix;
+    next();
+    select();
+    draw(Page::HomeConfirm);
+    assert(snapshot.homeAction == HomeAction::Clear && snapshot.selected == 0);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Clear Home?", FONT_LARGE_LOCAL, ink));
+    assert(textPosition("Go back", FONT_MEDIUM_LOCAL, paper));
+    assert(textPosition("Clear Home", FONT_MEDIUM_LOCAL, ink));
+    writePreview("home-clear-confirm.ppm");
+#endif
+    select();
+    draw(Page::Home);
+    assert(snapshot.home.saved && homeClearCalls == 0);
+    homeClearFails = true;
+    reviewHomeAction();
+    select();
+    draw(Page::Home);
+    assert(snapshot.home.saved && snapshot.homeIssue == HomeIssue::ClearFailed && homeClearCalls == 1);
+    homeClearFails = false;
+    reviewHomeAction();
+    select();
+    draw(Page::Home);
+    assert(!snapshot.home.saved && snapshot.selected == 0 && homeClearCalls == 2);
+    assert(fakeCanned.sent.size() == sentBefore && attachments == attachmentsBefore && radioQueries.size() == radioQueriesBefore);
+    assert(!sharing);
+    freshChat();
+}
+
+void checkReminderVisibility()
+{
+    freshChat();
+    reminderReceipts.clear();
+    reminderPaints.clear();
+    assert(ui::isLatestFamilyChatVisible());
+    ui::onFamilyMessage(packet("  \t\n"));
+    auto outsideFamily = packet("Another channel");
+    outsideFamily.channel = 1;
+    ui::onFamilyMessage(outsideFamily);
+    assert(reminderReceipts.empty());
+
+    const auto firstVisible = packet("Visible before redraw");
+    const auto latestVisible = packet("Newest before redraw");
+    ui::onFamilyMessage(firstVisible);
+    ui::onFamilyMessage(latestVisible);
+    assert((reminderReceipts == std::vector<std::pair<uint32_t, bool>>{{firstVisible.id, true}, {latestVisible.id, true}}));
+    assert(reminderPaints.empty());
+    draw(Page::Chat);
+    draw(Page::Chat);
+    const std::vector<std::pair<uint32_t, uint32_t>> painted{{latestVisible.from, latestVisible.id}};
+    assert(reminderPaints == painted);
+
+    const auto interrupted = packet("A stock overlay appeared before repaint");
+    ui::onFamilyMessage(interrupted);
+    assert(reminderReceipts.back() == std::make_pair(interrupted.id, true));
+    fakeScreen.overlayShowing = true;
+    draw(Page::Chat);
+    fakeScreen.overlayShowing = false;
+    draw(Page::Chat);
+    assert(reminderPaints == painted);
+
+    fakeScreen.overlayShowing = true;
+    assert(!ui::isLatestFamilyChatVisible());
+    const auto covered = packet("Behind an overlay");
+    ui::onFamilyMessage(covered);
+    assert(reminderReceipts.back() == std::make_pair(covered.id, false));
+    draw(Page::Chat);
+    fakeScreen.overlayShowing = false;
+    assert(!ui::isLatestFamilyChatVisible());
+    draw(Page::Chat);
+    assert(reminderPaints == painted);
+
+    fakeScreen.familyFrameActive = false;
+    assert(!ui::isLatestFamilyChatVisible());
+    const auto stockPage = packet("Stock screen was open");
+    ui::onFamilyMessage(stockPage);
+    assert(reminderReceipts.back() == std::make_pair(stockPage.id, false));
+    fakeScreen.familyFrameActive = true;
+    draw(Page::Chat);
+    assert(reminderPaints == painted);
+
+    ui::setScreenAwake(false);
+    assert(!ui::isLatestFamilyChatVisible());
+    const auto asleep = packet("Screen was asleep");
+    ui::onFamilyMessage(asleep);
+    assert(reminderReceipts.back() == std::make_pair(asleep.id, false));
+    ui::setScreenAwake(true);
+    ui::resetToHome();
+    assert(!ui::isLatestFamilyChatVisible());
+    draw(Page::Chat);
+    assert(ui::isLatestFamilyChatVisible() && reminderPaints == painted);
+
+    select();
+    assert(!ui::isLatestFamilyChatVisible());
+    const auto inMenu = packet("Reply menu was open");
+    ui::onFamilyMessage(inMenu);
+    assert(reminderReceipts.back() == std::make_pair(inMenu.id, false));
+    input(INPUT_BROKER_BACK);
+    draw(Page::Chat);
+    assert(reminderPaints == painted);
+
+    incoming(std::string(190, 'W'));
+    draw(Page::Chat);
+    const auto paintsBeforeScroll = reminderPaints;
+    previous();
+    draw(Page::Chat);
+    assert(snapshot.maxScroll > 0 && !ui::isLatestFamilyChatVisible());
+    const auto awayFromLatest = packet("While reading earlier messages");
+    ui::onFamilyMessage(awayFromLatest);
+    assert(reminderReceipts.back() == std::make_pair(awayFromLatest.id, false));
+    draw(Page::Chat);
+    next(30);
+    draw(Page::Chat);
+    assert(ui::isLatestFamilyChatVisible() && reminderPaints == paintsBeforeScroll);
+
+    ++channels.slots[2].settings.psk.bytes[0];
+    assert(!ui::isLatestFamilyChatVisible());
+    draw(Page::Chat);
+    assert(ui::isLatestFamilyChatVisible());
+    reminderReceipts.clear();
+    reminderPaints.clear();
 }
 
 void checkRandomizedInteractions()
@@ -913,7 +1779,9 @@ void checkRandomizedInteractions()
         const auto previousSends = fakeCanned.sent.size();
         const auto previousSaves = saveAttempts;
         const auto sizeBefore = snapshot.messages.size();
-        if (action < events.size()) {
+        if (action < events.size() && events[action] == INPUT_BROKER_SELECT) {
+            select();
+        } else if (action < events.size()) {
             input(events[action], ' ' + generator() % 95);
         } else if (action < 10) {
             std::string bytes(1 + generator() % sizeof(PacketData{}.payload.bytes), 'A');
@@ -961,6 +1829,397 @@ void checkRandomizedInteractions()
     }
 }
 
+void checkEmojiPicker()
+{
+    freshChat();
+    const auto sends = fakeCanned.sent.size();
+    const std::string draft = "Meet me by the gate";
+    const auto holdSpace = [] { input(INPUT_BROKER_ANYKEY, INPUT_BROKER_MSG_EMOTE_LIST); };
+    holdSpace();
+    draw(Page::Chat);
+    assert(!ui::emojiComposeScope());
+    select();
+    holdSpace();
+    draw(Page::Reply);
+    select();
+    holdSpace();
+    draw(Page::Quick);
+    input(INPUT_BROKER_BACK);
+    next();
+    select();
+    holdSpace();
+    draw(Page::Compose);
+    const auto firstScope = ui::emojiComposeScope();
+    assert(firstScope && snapshot.draft.empty());
+    type(draft);
+    draw(Page::Compose);
+    assert(snapshot.draft == draft && ui::emojiComposeScope() == firstScope);
+    fakeScreen.overlayShowing = true;
+    assert(!ui::emojiComposeScope());
+    holdSpace();
+    draw(Page::Compose);
+    fakeScreen.overlayShowing = false;
+    assert(!ui::emojiComposeScope());
+    draw(Page::Compose);
+    assert(ui::emojiComposeScope() && ui::emojiComposeScope() != firstScope);
+#ifndef CONTROLLER_ONLY
+    const auto closedDraftPosition = textPosition(draft, FONT_MEDIUM_LOCAL, ink);
+    const auto composeReview = textPosition("Review", FONT_MEDIUM_LOCAL);
+    assert(closedDraftPosition && composeReview && composeReview->y > 186);
+    assert(textPosition("Hold Space for emoji", FONT_SMALL_LOCAL));
+#endif
+
+    holdSpace();
+    assert(!ui::emojiComposeScope());
+    select();
+    draw(Page::Emoji);
+    assert(snapshot.draft == draft && snapshot.emojiPage == 0 && snapshot.selected == 0);
+#ifndef CONTROLLER_ONLY
+    const auto colorsIn = [](int left, int top, int right, int bottom) {
+        std::set<uint16_t> colors;
+        for (int y = top; y < bottom; ++y)
+            for (int x = left; x < right; ++x)
+                colors.insert(pixelAt(x, y));
+        return colors.size();
+    };
+    const auto pageCue = textPosition("Favorites  1 / " + std::to_string(emoji::pageCount()), FONT_SMALL_LOCAL);
+    const auto selectionCue = textPosition("Thumbs up", FONT_MEDIUM_LOCAL);
+    const auto insert = textPosition("Insert", FONT_MEDIUM_LOCAL);
+    assert(pageCue && pageCue->y >= 157 && pageCue->y < 186);
+    assert(selectionCue && selectionCue->y >= 157 && selectionCue->y < 186);
+    assert(textPosition(draft, FONT_MEDIUM_LOCAL, ink) == closedDraftPosition);
+    assert(closedDraftPosition->y >= 48 && closedDraftPosition->y < 117);
+    assert(insert && insert->x > 351 && insert->y > 186 && !textPosition("Review", FONT_MEDIUM_LOCAL));
+    assert(!textPosition("Red heart", FONT_MEDIUM_LOCAL));
+    assert(pixelAt(22, 121) == accentInk && pixelAt(23, 122) == focusInk);
+    assert(pixelAt(79, 121) == paper);
+    for (int i = 0; i < 8; ++i) {
+        const int x = 26 + i * 57;
+        assert(colorsIn(x, 125, x + 28, 153) > 6);
+    }
+    const auto initialPixels = display.pixels;
+    writePreview("emoji-picker.ppm");
+    fakeScreen.overlayShowing = true;
+    draw(Page::Emoji);
+    const auto *thumb = graphics::EmoteRenderer::findEmoteByLabel(u8"👍");
+    assert(thumb && emotePosition(*thumb, 28) && textPosition(draft, FONT_MEDIUM_LOCAL) == closedDraftPosition);
+    fakeScreen.overlayShowing = false;
+    draw(Page::Emoji);
+#endif
+    previous();
+    draw(Page::Emoji);
+    assert(snapshot.emojiPage == 0 && snapshot.selected == 0);
+    next(8);
+    draw(Page::Emoji);
+    assert(snapshot.emojiPage == 1 && snapshot.selected == 0);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Smiles  2 / " + std::to_string(emoji::pageCount()), FONT_SMALL_LOCAL));
+    assert(display.pixels != initialPixels);
+#endif
+    previous();
+    draw(Page::Emoji);
+    assert(snapshot.emojiPage == 0 && snapshot.selected == 7);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("House", FONT_MEDIUM_LOCAL));
+#endif
+    next(200);
+    draw(Page::Emoji);
+    const auto lastPage = emoji::pageCount() - 1;
+    assert(snapshot.emojiPage == lastPage && snapshot.selected == static_cast<int>(emoji::pageAt(lastPage).count) - 1);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Compose);
+    assert(snapshot.draft == draft && fakeCanned.sent.size() == sends);
+
+    holdSpace();
+    draw(Page::Emoji);
+    next();
+    draw(Page::Emoji);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Red heart", FONT_MEDIUM_LOCAL));
+#endif
+    select();
+    draw(Page::Compose);
+    assert(snapshot.draft == draft + u8"❤️" && fakeCanned.sent.size() == sends);
+#ifndef CONTROLLER_ONLY
+    assert(colorsIn(24, 54, 260, 73) > 6);
+    writePreview("compose.ppm");
+    type("Z");
+    draw(Page::Compose);
+    const auto colorAdvance = textPosition("Z", FONT_MEDIUM_LOCAL);
+    assert(colorAdvance);
+    fakeScreen.overlayShowing = true;
+    draw(Page::Compose);
+    assert(textPosition("Z", FONT_MEDIUM_LOCAL) == colorAdvance);
+    size_t consumed = 0;
+    const auto *heart = graphics::EmoteRenderer::findEmoteAt(snapshot.draft, draft.size(), consumed);
+    assert(heart && consumed == sizeof(u8"❤️") - 1 && emotePosition(*heart));
+    fakeScreen.overlayShowing = false;
+    input(INPUT_BROKER_BACK);
+#endif
+    input(INPUT_BROKER_BACK);
+    draw(Page::Compose);
+    assert(snapshot.draft == draft);
+    holdSpace();
+    draw(Page::Emoji);
+    select();
+    draw(Page::Compose);
+    assert(snapshot.draft == draft + u8"👍" && fakeCanned.sent.size() == sends);
+    select();
+    holdSpace();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 1 && fakeCanned.sent.size() == sends);
+    next();
+#ifndef CONTROLLER_ONLY
+    draw(Page::Confirm);
+    assert(textPosition("Send to Family?", FONT_LARGE_LOCAL));
+    assert(textPosition(draft, FONT_MEDIUM_LOCAL, ink));
+    assert(textPosition("Go back", FONT_MEDIUM_LOCAL));
+    const auto send = textPosition("Send", FONT_MEDIUM_LOCAL);
+    assert(send && send->x > 358 && send->y > 186);
+    writePreview("send-review.ppm");
+#endif
+    select();
+    draw(Page::Chat);
+    assert(fakeCanned.sent.size() == sends + 1 && fakeCanned.sent.back() == draft + u8"👍");
+#ifndef CONTROLLER_ONLY
+    const auto sentLine = textPosition(draft, FONT_MEDIUM_LOCAL, ink);
+    assert(sentLine && colorsIn(sentLine->x, sentLine->y - 4, 468, sentLine->y + 15) > 6);
+#endif
+
+    const std::string nearlyFull = std::string(MAX_TEXT_LENGTH - 5, 'X') + " END";
+    type(nearlyFull);
+    draw(Page::Compose);
+    holdSpace();
+    draw(Page::Emoji);
+#ifndef CONTROLLER_ONLY
+    const auto draftEnd = textPosition("END", FONT_MEDIUM_LOCAL, ink);
+    assert(draftEnd && draftEnd->y >= 86 && draftEnd->y < 117);
+#endif
+    select();
+    draw(Page::Emoji);
+    assert(snapshot.emojiFull && snapshot.draft == nearlyFull && fakeCanned.sent.size() == sends + 1);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("No room for this emoji", FONT_SMALL_LOCAL));
+    assert(textPosition("END", FONT_MEDIUM_LOCAL, ink) == draftEnd);
+#endif
+    input(INPUT_BROKER_CANCEL);
+    draw(Page::Compose);
+    assert(snapshot.draft == nearlyFull);
+    for (size_t i = 1; i < sizeof(u8"👍") - 1; ++i)
+        input(INPUT_BROKER_BACK);
+    holdSpace();
+    draw(Page::Emoji);
+    select();
+    draw(Page::Compose);
+    assert(snapshot.draft.size() == MAX_TEXT_LENGTH && snapshot.draft.substr(MAX_TEXT_LENGTH - 4) == u8"👍");
+    input(INPUT_BROKER_BACK);
+    draw(Page::Compose);
+    assert(snapshot.draft == nearlyFull.substr(0, MAX_TEXT_LENGTH - 4));
+    const auto awakeScope = ui::emojiComposeScope();
+    ui::setScreenAwake(false);
+    assert(!ui::emojiComposeScope());
+    ui::setScreenAwake(true);
+    draw(Page::Compose);
+    assert(ui::emojiComposeScope() && ui::emojiComposeScope() != awakeScope);
+    ui::resetToHome();
+}
+
+void checkFullColorSurfaces()
+{
+    freshChat();
+    const auto sends = fakeCanned.sent.size();
+    const std::string rain = u8"🌧️";
+    const std::string moon = u8"🌔";
+    const std::string headphones = u8"🎧";
+    const auto findOnPicker = [](std::string_view glyph) {
+        input(INPUT_BROKER_ANYKEY, INPUT_BROKER_MSG_EMOTE_LIST);
+        draw(Page::Emoji);
+        int steps = 0;
+        for (size_t index = 0; index < emoji::pageCount(); ++index) {
+            const auto &page = emoji::pageAt(index);
+            for (size_t item = 0; item < page.count; ++item, ++steps) {
+                if (glyph == page.entries[item].utf8) {
+                    next(steps);
+                    draw(Page::Emoji);
+                    assert(snapshot.emojiPage == index && snapshot.selected == static_cast<int>(item));
+                    return;
+                }
+            }
+        }
+        assert(false);
+    };
+#ifndef CONTROLLER_ONLY
+    const auto assertColorArt = [](std::string_view glyph, int left, int top, int right, int bottom) {
+        namespace art = graphics::PagerFamilyEmojiArt;
+        const auto *sprite = art::find(glyph);
+        assert(sprite);
+        std::set<uint16_t> palette;
+        for (std::size_t y = 0; y < art::SIZE; ++y) {
+            for (std::size_t x = 0; x < art::SIZE; ++x) {
+                const auto sample = art::pixelAt(*sprite, x, y);
+                if (sample.alpha == 255 && sample.rgb565 != paper && sample.rgb565 != barInk &&
+                    sample.rgb565 != focusInk && sample.rgb565 != ink && sample.rgb565 != accentInk)
+                    palette.insert(sample.rgb565);
+            }
+        }
+        std::set<uint16_t> painted;
+        for (int y = top; y < bottom; ++y)
+            for (int x = left; x < right; ++x)
+                if (palette.count(pixelAt(x, y)))
+                    painted.insert(pixelAt(x, y));
+        assert(painted.size() >= 2);
+    };
+    const auto assertPickerArt = [&](std::string_view category) {
+        const auto &page = emoji::pageAt(snapshot.emojiPage);
+        assert(category == page.category);
+        for (size_t i = 0; i < page.count; ++i) {
+            const int left = 12 + static_cast<int>(i) * 57;
+            assertColorArt(page.entries[i].utf8, left + 14, 125, left + 43, 154);
+        }
+    };
+#endif
+
+    type("Forecast ");
+    draw(Page::Compose);
+    findOnPicker(rain);
+#ifndef CONTROLLER_ONLY
+    assertPickerArt("Weather");
+    assert(textPosition("Rain", FONT_MEDIUM_LOCAL, ink));
+    writePreview("full-color-picker.ppm");
+#endif
+    select();
+    draw(Page::Compose);
+    assert(snapshot.draft == "Forecast " + rain);
+    type(" ");
+    findOnPicker(moon);
+#ifndef CONTROLLER_ONLY
+    assertPickerArt("Moons");
+#endif
+    input(INPUT_BROKER_BACK);
+    draw(Page::Compose);
+    assert(snapshot.draft == "Forecast " + rain + " ");
+    findOnPicker(moon);
+    select();
+    draw(Page::Compose);
+    const std::string message = "Forecast " + rain + " " + moon;
+    assert(snapshot.draft == message && fakeCanned.sent.size() == sends);
+#ifndef CONTROLLER_ONLY
+    assertColorArt(rain, 77, 54, 178, 78);
+    assertColorArt(moon, 77, 54, 178, 78);
+#endif
+
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 1 && fakeCanned.sent.size() == sends && snapshot.draft == message);
+#ifndef CONTROLLER_ONLY
+    assertColorArt(rain, 77, 54, 178, 78);
+    assertColorArt(moon, 77, 54, 178, 78);
+    assert(pixelAt(366, 190) == accentInk && pixelAt(250, 190) == barInk);
+    writePreview("full-color-send.ppm");
+#endif
+    select();
+    draw(Page::Chat);
+    assert(fakeCanned.sent.size() == sends + 1 && fakeCanned.sent.back() == message);
+#ifndef CONTROLLER_ONLY
+    assertColorArt(rain, 165, 53, 270, 84);
+    assertColorArt(moon, 165, 53, 270, 84);
+#endif
+    incoming("Bring headphones " + headphones);
+    draw(Page::Chat);
+    assert(snapshot.messages.back().text == "Bring headphones " + headphones);
+#ifndef CONTROLLER_ONLY
+    const auto received = textPosition("Bring headphones", FONT_MEDIUM_LOCAL, ink);
+    assert(received);
+    assertColorArt(headphones, 190, received->y - 4, 330, received->y + 16);
+#endif
+}
+
+void checkDeskChatColumns()
+{
+    freshChat();
+    incoming(u8"At the playground now. We can meet by the gate. 👋");
+    draw(Page::Chat);
+    type("On my way");
+    draw(Page::Compose);
+    select();
+    draw(Page::Confirm);
+    next();
+    select();
+    draw(Page::Chat);
+    ui::onDelivery(90 + fakeCanned.sent.size(), true);
+    draw(Page::Chat);
+    ui::setScreenAwake(false);
+    incoming(u8"See you there! ❤️");
+    ui::setScreenAwake(true);
+    draw(Page::Chat);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Text relayed on mesh", FONT_SMALL_LOCAL));
+    const auto newest = textPosition("See you there!", FONT_MEDIUM_LOCAL, ink);
+    const auto newBadge = textPosition("NEW", FONT_SMALL_LOCAL, peachInk);
+    assert(newest && newBadge && newBadge->x > 420 && std::abs(newBadge->y - newest->y) < 7);
+    assert(snapshot.messages.back().unread == UnreadState::Presented);
+    assert(pixelAt(8, newest->y) == accentInk && pixelAt(461, newest->y + 3) == peachInk);
+    writePreview("desk-chat.ppm");
+
+    incoming("I can see the gate.");
+    draw(Page::Chat);
+    const auto unreadMessage = textPosition("See you there!", FONT_MEDIUM_LOCAL, ink);
+    const auto activeMessage = textPosition("I can see the gate.", FONT_MEDIUM_LOCAL, ink);
+    const auto unreadBadge = textPosition("NEW", FONT_SMALL_LOCAL, peachInk);
+    assert(unreadMessage && activeMessage && unreadBadge && std::abs(unreadMessage->y - unreadBadge->y) < 7);
+    assert(unreadMessage->y < activeMessage->y && pixelAt(8, unreadMessage->y) == paper);
+    assert(pixelAt(8, activeMessage->y) == accentInk && pixelAt(461, activeMessage->y + 3) == focusInk);
+    assert(snapshot.messages.back().unread == UnreadState::Read);
+    const auto height = snapshot.messages[snapshot.messages.size() - 2].heightPx;
+    draw(Page::Chat);
+    assert(textPosition("NEW", FONT_SMALL_LOCAL, peachInk));
+    ++reminderInputGeneration;
+    next();
+    draw(Page::Chat);
+    assert(!textPosition("NEW", FONT_SMALL_LOCAL));
+    assert(snapshot.messages[snapshot.messages.size() - 2].heightPx == height);
+
+    freshChat();
+    ui::setScreenAwake(false);
+    for (int i = 0; i < 8; ++i)
+        incoming("Hidden report " + std::to_string(i));
+    ui::setScreenAwake(true);
+    draw(Page::Chat);
+    assert(snapshot.messages.front().unread == UnreadState::Unread && snapshot.messages.back().unread == UnreadState::Presented);
+    ++reminderInputGeneration;
+    next();
+    draw(Page::Chat);
+    assert(snapshot.messages.front().unread == UnreadState::Unread && snapshot.messages.back().unread == UnreadState::Read);
+#endif
+
+    meshtastic_NodeInfoLite longName;
+    longName.num = 53;
+    std::strcpy(longName.user.long_name, "WWWWWWWWWWWWWWWWWWWWWWWWWWWW");
+    db.nodes.push_back(longName);
+    freshChat();
+    auto message = packet(std::string(85, 'W'));
+    message.from = longName.num;
+    ui::onFamilyMessage(message);
+    draw(Page::Chat);
+    assert(snapshot.messages.size() == 1 && snapshot.messages.front().heightPx >= 85);
+    assert(snapshot.messages.front().sender == longName.user.long_name);
+#ifndef CONTROLLER_ONLY
+    for (int y = 48; y < 182; ++y) {
+        for (int x = 103; x < 111; ++x)
+            assert(pixelAt(x, y) != ink);
+        for (int x = 424; x < 472; ++x)
+            assert(pixelAt(x, y) != ink);
+    }
+    const auto *font = FONT_MEDIUM_LOCAL;
+    const size_t nameWidth = 111 - 16 - 8;
+    const auto advance = [&](char c) { return font[4 + 4 * (c - font[2]) + 3]; };
+    const auto kept = (nameWidth - 3 * advance('.')) / advance('W');
+    const auto shortened = textPosition(std::string(kept, 'W') + "...", font, ink);
+    assert(shortened && shortened->x >= 16 && shortened->x < 22);
+#endif
+    db.nodes.pop_back();
+}
+
 int main()
 {
     meshtastic_NodeInfoLite alex;
@@ -973,11 +2232,19 @@ int main()
     checkLongUnbrokenText();
     checkNotifications();
     checkControlCues();
+    checkStockOverlay();
     checkBattery();
     checkWakeAndEviction();
     checkReviewCannotBeSkipped();
     checkMultipleRelays();
     checkEdgePayloads();
+    checkLocationControls();
+    checkFindFamily();
+    checkHome();
+    checkEmojiPicker();
+    checkFullColorSurfaces();
+    checkDeskChatColumns();
+    checkReminderVisibility();
     checkRandomizedInteractions();
 #ifdef CONTROLLER_ONLY
     std::cout << "Pager Family controller checks passed\n";
