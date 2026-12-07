@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Install Kidstastic on the LilyGO T-LoRa Pager and set up a private family chat.">
+<title>Kidstastic · Browser updater</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#221d39;color:#fff0e4;font:1.08rem/1.55 system-ui,sans-serif}main{max-width:43rem;margin:auto;padding:2.5rem 1.25rem 3rem}h1,h2{line-height:1.13}h1{font-size:clamp(2.1rem,7vw,3.4rem);margin:.25em 0}h2{font-size:1.35rem;margin:0 0 .5em}.eyebrow{color:#cec1ff;font-size:.82rem;letter-spacing:.12em;text-transform:uppercase;font-weight:800}section{border-top:1px solid #827b99;padding:1.25rem 0}a{color:#ddd0ff}a:focus-visible{outline:3px solid #ffc7a0;outline-offset:4px}.button{display:inline-block;background:#cec1ff;color:#221d39;font-weight:800;padding:.75rem 1rem;text-decoration:none}.note{border-left:.25rem solid #ffc7a0;background:#30294b;padding:.85rem 1rem}p:last-child,ol:last-child{margin-bottom:0}li+li{margin-top:.45em}
+</style>
+<main>
+<p class="eyebrow">LilyGO T-LoRa Pager only</p>
+<h1>Update Kidstastic on your Pager</h1>
+<p>A two-way radio for family messages. Start here to install the family chat firmware or update a Pager you already use.</p>
+<p class="note"><strong>Before you flash</strong> The Kidstastic updater is for a Pager already running Meshtastic with the stock partition layout. If it's new or you're unsure, install official firmware first with the <a href="https://flasher.meshtastic.org/">official Meshtastic flasher</a>. A full install can erase settings. Keep the Family channel QR or link private because it contains the key.</p>
+<section aria-labelledby="update">
+<h2 id="update">1. Update with a computer</h2>
+<ol>
+<li>Use Chrome, Edge, or compatible Chromium. Connect the Pager using a USB data cable. Close any other app or tab using its serial port.</li>
+<li>Open the updater below. Under <strong>Quick Start</strong>, select <strong>Connect</strong> and choose the Pager's serial port. The firmware selection is labeled <strong>Family Pager</strong>. Click <strong>Flash</strong>.</li>
+<li>Keep the cable connected until the update finishes. Restart the Pager if it doesn't restart on its own.</li>
+</ol>
+<p><a class="button" href="https://espressif.github.io/esp-launchpad/?flashConfigURL=https%3A%2F%2Fgithub.com%2FEmilyLiepold%2Fkidstastic%2Freleases%2Flatest%2Fdownload%2Flaunchpad.toml&amp;crossDomain=true">Open the browser updater</a></p>
+<p>No port? Try a data cable or <a href="https://github.com/Xinyuan-LilyGO/LilyGoLib/blob/master/docs/lilygo-t-lora-pager.md#entering-download-mode-on-the-t-lora-pager">start the Pager in download mode</a>.</p>
+</section>
+<section aria-labelledby="family">
+<h2 id="family">2. Set up the family chat</h2>
+<p>The adult needs a second Meshtastic radio paired to their phone. Match the radio settings, share one private channel named <strong>Family</strong>, and send a test message both ways before handing the Pager over.</p>
+<p><a href="https://github.com/EmilyLiepold/kidstastic#set-up-the-family-chat">Read the parent setup guide</a> · <a href="https://github.com/EmilyLiepold/kidstastic/releases/latest">Firmware files and checksums</a></p>
+</section>
+<p class="note">A radio may miss messages. Agree on a fallback plan and use an emergency service in an emergency.</p>
+</main>
+</html>

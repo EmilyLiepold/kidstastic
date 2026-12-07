@@ -1,34 +1,45 @@
-# A Meshtastic-based family pager
+# Kidstastic
 
-This is a small firmware overlay patch for the LilyGO T-LoRa Pager which makes it substantially more usable for family chatting. Rather than the standard Meshtastic UI, the device opens to a single conversation and cannot send or receive messages outside of that conversation. By default, this is a private channel named 'Family'. The device can be configured by connecting to the standard Meshtastic app.
+A two-way neighborhood pager for families. This independent Meshtastic firmware overlay gives the **LilyGO T-LoRa Pager** one simple chat called **Family**. An adult can use a regular Meshtastic app paired to a second radio. They don't need another Pager.
 
-The use-case here is pretty straightforward: its nice for family to be able to stay in contact in case of emergencies while out and about in the neighborhood. This firmware + the T-LoRa Pager yields a super simple Meshtastic two-way pager that's suitable for kids of any age.
+**Start here:** [Open the browser updater](https://espressif.github.io/esp-launchpad/?flashConfigURL=https%3A%2F%2Fgithub.com%2FEmilyLiepold%2Fkidstastic%2Freleases%2Flatest%2Fdownload%2Flaunchpad.toml&crossDomain=true) · [What you'll need](#what-youll-need) · [Set up the Family chat](#set-up-the-family-chat)
 
-The only exposed configuration on the device is the notification style (off, vibrate, or sound). All other configuration is done in the app. 
+> Buildings, terrain, and interference can stop a radio message getting through. A mesh relay means another radio forwarded the message. Somebody still needs to read it and reply. Agree on a fallback meeting place or a trusted adult your child can ask for help. For urgent help, call emergency services.
 
-Use a stock Meshtastic app to configure the radios and share a `Family` channel with a randomly generated 16- or 32-byte key. Use matching LoRa settings and the same channel key on both radios. Configure quick replies in the app’s Canned Message module. See the [Meshtastic channel guide](https://meshtastic.org/docs/software/android/user/messages-and-channels/).
+## What you'll need
 
-## Download and update
+- **Child** needs a [LilyGO T-LoRa Pager](https://meshtastic.org/docs/hardware/devices/lilygo/tpager/) for your region. This build is only for that model.
+- **Adult** needs a second compatible Meshtastic LoRa radio for the same band and the [Meshtastic app](https://meshtastic.org/docs/software/) on a phone paired to that radio. The second radio sends and receives LoRa messages for the phone.
+- **Setup** requires a computer with Chrome, Edge, or compatible Chromium, a USB **data** cable, and internet access to download firmware. Once set up, nearby radios can exchange messages without internet.
 
-### Update in your browser
+## Install or update
 
-1. Plug your LilyGO T-LoRa Pager into your computer with a USB data cable. Disconnect its USB port in the Meshtastic web client if it is open.
-2. Open [Update Family Pager](https://espressif.github.io/esp-launchpad/?flashConfigURL=https%3A%2F%2Fgithub.com%2FEmilyLiepold%2Fmeshtastic-pager%2Freleases%2Flatest%2Fdownload%2Flaunchpad.toml&crossDomain=true) in desktop Chromium, Chrome, or Edge.
-3. In **Quick Start**, click **Connect**, select the Pager’s serial port, then click **Flash**.
+**Already running Meshtastic on the Pager?** If it uses the stock partition layout, use the updater below. It replaces the app and keeps your channel settings. Keep a private copy of the Family channel configuration first. The QR code or link contains the secret key.
 
-The bookmark follows the repository’s Latest release. This updates the app partition and keeps the existing Meshtastic settings, including the Family channel. Use it on a T-LoRa Pager that already runs Meshtastic and uses the stock partition layout.
+**Brand new, running other firmware, or unsure?** First use the [official Meshtastic flasher](https://flasher.meshtastic.org/) to select **LILYGO T-LoRa Pager** and install official firmware from scratch. A full install can erase existing settings. Let it boot into Meshtastic before using the updater below.
 
-If the port does not appear, hold **BOOT**, tap **RST**, and release **BOOT**. Tap **RST** again after the flash finishes to restart the Pager. [LilyGO download mode guide](https://github.com/Xinyuan-LilyGO/LilyGoLib/blob/master/docs/lilygo-t-lora-pager.md#t-lora-pager-enter-download-mode)
+1. On your computer, plug in the **LilyGO T-LoRa Pager**. Close other browser tabs or apps using its USB serial connection.
+2. [Open the Kidstastic updater](https://espressif.github.io/esp-launchpad/?flashConfigURL=https%3A%2F%2Fgithub.com%2FEmilyLiepold%2Fkidstastic%2Freleases%2Flatest%2Fdownload%2Flaunchpad.toml&crossDomain=true).
+3. In **Quick Start**, choose **Connect** and select the Pager's USB serial port. The firmware selection is labeled **Family Pager**. Choose **Flash** and keep the cable connected until it finishes. Restart the Pager if it doesn't restart on its own.
 
-### Firmware files and clean installs
+**No serial port?** Try a known data cable and another USB port. If needed, hold **BOOT**, tap **RST**, then release **BOOT**. Reconnect in the flasher and restart the device after flashing. [LilyGO bootloader guide](https://github.com/Xinyuan-LILYGO/LilyGoLib/blob/master/docs/lilygo-t-lora-pager.md#entering-download-mode-on-the-t-lora-pager)
 
-Open **Releases** for a published firmware ZIP or a standalone **app-update** `.bin`. Individual builds are available under **Actions → Build Family Pager**.
+The updater follows the [latest published release](https://github.com/EmilyLiepold/kidstastic/releases/latest).
 
-The stock ESP32 update script writes the app at `0x10000` and preserves the configuration. With the Pager's USB serial port selected, run it with `-p <port> -f <app-update.bin>`. [Meshtastic ESP32 update script](https://github.com/meshtastic/firmware/blob/v2.7.26.54e0d8d/bin/device-update.sh)
+## Set up the Family chat
 
-The full ZIP includes a `.factory.bin` image, a `littlefs-*.bin` image, and an upstream `.mt.json` manifest with flash offsets. A clean install using the stock installer also requires `mt-esp32s3-ota.bin` from upstream.
+1. **Pair each radio with the Meshtastic app.** Configure the right **LoRa region** for where you live, and use matching modem preset and frequency slot on both radios. Match these settings separately from the chat channel.
+2. **Make one private channel named `Family`.** On one radio, add a channel named exactly `Family` with a randomly generated 16- or 32-byte channel key. Import the same channel QR or link on the other radio. Keep the key private and turn Family MQTT uplink off. Turn position sharing off on public channels on both radios unless you've deliberately configured and tested it. [Channel setup guide](https://meshtastic.org/docs/software/android/user/messages-and-channels/) · [Radio settings](https://meshtastic.org/docs/configuration/radio/lora/)
+3. **Give both radios recognizable names.** You could use `Mom` and `Pager`. If you want short canned replies, configure the Pager's [Canned Message module](https://meshtastic.org/docs/configuration/module/canned-message/) in the app.
+4. **Test both ways, then outside.** Send “Can you see this?” from the adult's Family chat and have your child reply on the Pager. Test with the adult phone locked, check the Pager's sound or vibration, then repeat in the places you actually go. Decide together what to do if no reply comes.
 
-Host tests and ESP32-S3 image checks run automatically. The screen, radio, speaker, and vibration motor still need testing on a physical Pager.
+**Nothing arrives?** Start with both radios nearby. Check that both are using the same band, LoRa region, modem preset, and frequency slot. Then verify the exact Family channel name and that both radios imported the same key. If it works nearby but fails on your route, treat that part of the route as unverified coverage.
+
+## Downloads and advanced installation
+
+The [release assets](https://github.com/EmilyLiepold/kidstastic/releases/latest) include an app-only binary, a full ZIP, and checksums. Use the app-only update on a stock-layout Pager that already runs Meshtastic. For recovery or a clean install, use the official flasher first as described above. If building your own clean-image tooling, the ZIP includes a factory image, LittleFS image, and upstream manifest. The upstream installer also needs its matching `mt-esp32s3-ota.bin`.
+
+The [stock ESP32 update script](https://github.com/meshtastic/firmware/blob/v2.7.26.54e0d8d/bin/device-update.sh) writes the app to `0x10000`. Run it with `-p <port> -f <app-update.bin>` if you prefer the command line.
 
 ## Build and validate
 
