@@ -260,7 +260,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..9e477d4c56d498f476c949ad47c002bf
 
  #else
 diff --git a/src/graphics/TFTDisplay.cpp b/src/graphics/TFTDisplay.cpp
-index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82eedfdbda5 100644
+index ea700ef3eb966e68a2d34ab05763705197f1155d..24e3102f7121bde433993c4525beb1ffee1b9803 100644
 --- a/src/graphics/TFTDisplay.cpp
 +++ b/src/graphics/TFTDisplay.cpp
 @@ -6,6 +6,15 @@
@@ -299,7 +299,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82e
          // Set the backlight control. (delete if not necessary)
          {
              auto cfg = _light_instance.config(); // Gets a structure for backlight settings.
-@@ -1154,18 +1167,54 @@ static LGFX *tft = nullptr;
+@@ -1154,18 +1167,60 @@ static LGFX *tft = nullptr;
  #include "TFTDisplay.h"
  #include <SPI.h>
 
@@ -326,8 +326,14 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82e
 +  public:
 +    void begin()
 +    {
-+        gpio_set_level(pin, 0);
-+        gpio_set_direction(pin, GPIO_MODE_OUTPUT);
++        // GPIO42 is also MTMS. Enabling output alone does not select the GPIO
++        // function in the I/O mux, so a pulse train can otherwise never reach EN.
++        gpio_set_level(pin, 0); // Latch low before handing the pad to GPIO.
++        gpio_config_t config{};
++        config.pin_bit_mask = 1ULL << pin;
++        config.mode = GPIO_MODE_OUTPUT;
++        if (gpio_config(&config) != ESP_OK)
++            LOG_ERROR("Could not configure Pager backlight GPIO");
 +    }
 +    void write(bool on) { gpio_set_level(pin, on); }
 +    void waitUs(uint32_t duration) { esp_rom_delay_us(duration); }
@@ -355,7 +361,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82e
      GpioPin *p = new GpioHwPin(TFT_BL);
 
      if (!TFT_BACKLIGHT_ON) { // Need to invert the pin before hardware
-@@ -1195,6 +1244,10 @@ TFTDisplay::TFTDisplay(uint8_t address, int sda, int scl, OLEDDISPLAY_GEOMETRY g
+@@ -1195,6 +1250,10 @@ TFTDisplay::TFTDisplay(uint8_t address, int sda, int scl, OLEDDISPLAY_GEOMETRY g
 
  TFTDisplay::~TFTDisplay()
  {
@@ -366,7 +372,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82e
      // Clean up allocated line pixel buffer to prevent memory leak
      if (linePixelBuffer != nullptr) {
          free(linePixelBuffer);
-@@ -1202,14 +1255,68 @@ TFTDisplay::~TFTDisplay()
+@@ -1202,14 +1261,68 @@ TFTDisplay::~TFTDisplay()
      }
  }
 
@@ -437,7 +443,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82e
      uint32_t x, y;
      uint32_t y_byteIndex;
      uint8_t y_byteMask;
-@@ -1301,6 +1408,7 @@ void TFTDisplay::display(bool fromBlank)
+@@ -1301,6 +1414,7 @@ void TFTDisplay::display(bool fromBlank)
      // Copy the Buffer to the Back Buffer
      if (somethingChanged)
          memcpy(buffer_back, buffer, displayBufferSize);
@@ -445,7 +451,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82e
  }
 
  void TFTDisplay::sdlLoop()
-@@ -1351,8 +1459,16 @@ void TFTDisplay::sendCommand(uint8_t com)
+@@ -1351,8 +1465,16 @@ void TFTDisplay::sendCommand(uint8_t com)
      // handle display on/off directly
      switch (com) {
      case DISPLAYON: {
@@ -462,7 +468,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82e
  #if ARCH_PORTDUINO
          display(true);
          if (portduino_config.displayBacklight.pin > 0)
-@@ -1371,16 +1487,23 @@ void TFTDisplay::sendCommand(uint8_t com)
+@@ -1371,16 +1493,23 @@ void TFTDisplay::sendCommand(uint8_t com)
  #ifdef UNPHONE
          unphone.backlight(true); // using unPhone library
  #endif
@@ -488,7 +494,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82e
  #if ARCH_PORTDUINO
          tft->clear();
          if (portduino_config.displayBacklight.pin > 0)
-@@ -1400,7 +1523,7 @@ void TFTDisplay::sendCommand(uint8_t com)
+@@ -1400,7 +1529,7 @@ void TFTDisplay::sendCommand(uint8_t com)
          unphone.backlight(false); // using unPhone library
  #endif
  #if defined(RAK14014) || defined(HELTEC_MESH_NODE_T096) || defined(HELTEC_MESH_NODE_T1)
@@ -497,7 +503,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82e
          tft->setBrightness(0);
  #endif
          break;
-@@ -1414,7 +1537,9 @@ void TFTDisplay::sendCommand(uint8_t com)
+@@ -1414,7 +1543,9 @@ void TFTDisplay::sendCommand(uint8_t com)
 
  void TFTDisplay::setDisplayBrightness(uint8_t _brightness)
  {
@@ -508,7 +514,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82e
      // todo
  #elif !defined(HACKADAY_COMMUNICATOR)
      tft->setBrightness(_brightness);
-@@ -1482,7 +1607,12 @@ bool TFTDisplay::connect()
+@@ -1482,7 +1613,12 @@ bool TFTDisplay::connect()
      tft = new LGFX;
  #endif
 

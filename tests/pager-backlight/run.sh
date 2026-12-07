@@ -12,5 +12,6 @@ fi
 if [[ "${SANITIZE:-0}" == 1 ]]; then
     flags+=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all)
 fi
-"${CXX:-clang++}" "${flags[@]}" -I "$firmware/src" "$tests/check.cpp" -o "$scratch/check"
+python3 "$tests/extract.py" "$firmware/src/graphics/TFTDisplay.cpp" > "$scratch/gpio-adapter.inc"
+"${CXX:-clang++}" "${flags[@]}" -I "$scratch" -I "$firmware/src" "$tests/check.cpp" -o "$scratch/check"
 "$scratch/check"

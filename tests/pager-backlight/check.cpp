@@ -54,8 +54,64 @@ struct PulseDriver {
     }
 };
 
+using gpio_num_t = int;
+constexpr int ST7796_BL = 42, GPIO_MODE_OUTPUT = 2, ESP_OK = 0;
+struct gpio_config_t {
+    uint64_t pin_bit_mask = 0;
+    int mode = 0;
+};
+using portMUX_TYPE = int;
+constexpr int portMUX_INITIALIZER_UNLOCKED = 0;
+static bool selectedGpio, outputLatch, physicalPad;
+static uint64_t timeUs;
+static unsigned errors;
+
+int gpio_set_level(gpio_num_t pin, unsigned level)
+{
+    assert(pin == ST7796_BL);
+    outputLatch = level;
+    if (selectedGpio)
+        physicalPad = outputLatch;
+    return ESP_OK;
+}
+
+int gpio_config(const gpio_config_t *config)
+{
+    assert(config->pin_bit_mask == 1ULL << ST7796_BL && config->mode == GPIO_MODE_OUTPUT);
+    assert(!outputLatch); // Do not produce a startup flash when selecting the pin.
+    selectedGpio = true;
+    physicalPad = outputLatch;
+    return ESP_OK;
+}
+
+void esp_rom_delay_us(uint32_t duration) { timeUs += duration; }
+void portENTER_CRITICAL(portMUX_TYPE *lock) { assert(!*lock); *lock = 1; }
+void portEXIT_CRITICAL(portMUX_TYPE *lock) { assert(*lock); *lock = 0; }
+#define LOG_ERROR(...) (++errors)
+#include "gpio-adapter.inc"
+
+void checkGpioAdapter()
+{
+    PagerBacklightOutput pins;
+    graphics::PagerBacklight backlight;
+    // Model GPIO42 starting as the alternate MTMS function, not GPIO.
+    assert(!selectedGpio);
+    pins.begin();
+    assert(selectedGpio && !physicalPad && !errors);
+    backlight.reset(pins);
+    backlight.select(pins, 64);
+    assert(!physicalPad);
+    backlight.setAwake(pins, true);
+    assert(physicalPad && timeUs >= 3030);
+    backlight.setAwake(pins, false);
+    assert(!physicalPad);
+    backlight.setAwake(pins, true);
+    assert(physicalPad && timeUs >= 6060);
+}
+
 int main()
 {
+    checkGpioAdapter();
     using graphics::PagerBacklight;
     static_assert(PagerBacklight::currentStep(0) == 0);
     static_assert(PagerBacklight::currentStep(1) == 1);
@@ -105,5 +161,5 @@ int main()
         backlight.select(out, brightness);
         assert(out.current == step);
     }
-    std::cout << "AW9364: 16 current steps, display-off, wake restore, repeat suppression and pulse timing passed\n";
+    std::cout << "AW9364: GPIO42 mux, 16 current steps, display-off, wake restore and pulse timing passed\n";
 }
