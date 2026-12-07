@@ -32,6 +32,7 @@ PY
 
 "${CXX:-clang++}" "${flags[@]}" -I "$tests/include" -I "$scratch" -I "$source" \
     "$source/graphics/PagerFamilyHomeStore.cpp" "$tests/check.cpp" -o "$scratch/check"
-for scenario in store partial partial-empty partial-failure full full-fallback full-failure; do
+for scenario in store corrupt-short corrupt-long corrupt-format corrupt-coordinate \
+    partial partial-empty partial-failure full full-fallback full-failure; do
     "$scratch/check" "$scenario"
 done

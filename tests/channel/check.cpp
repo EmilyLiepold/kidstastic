@@ -30,11 +30,14 @@ int main()
     config.lora.tx_enabled = true;
     config.lora.region = meshtastic_Config_LoRaConfig_RegionCode_US;
     auto &primary = setChannel(0, "MediumFast", meshtastic_Channel_Role_PRIMARY, 1);
+    uint32_t unavailable = 1;
+    assert(find(unavailable) == -1 && unavailable == 0);
     assert(find() == -1 && !canSend() && fingerprint() == 0);
 
     auto &family = setChannel(4, "Family", meshtastic_Channel_Role_SECONDARY, 32);
     assert(find() == 4 && canSend());
-    const auto familyFingerprint = fingerprint();
+    uint32_t familyFingerprint;
+    assert(find(familyFingerprint) == 4);
     assert(familyFingerprint != 0 && fingerprint() == familyFingerprint);
 
     auto packet = meshtastic_MeshPacket{};

@@ -436,6 +436,8 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     assert(!location::receiveTimeReady());
     location::receive(packet);
     assert(memberCount() == 0);
+    const auto pending = location::listWindow(nullptr, 0, 10);
+    assert(pending.total == 0 && pending.offset == 0 && pending.count == 0 && !pending.ownFresh);
     assert(location::receiveStatus() == location::ReceiveStatus::TimeRequired);
     gpsUtc = UTC;
     assert(location::receiveTimeReady());
@@ -580,6 +582,47 @@ void checkUnsafeChannels(const meshtastic_MeshPacket &peer, const CryptoKey &key
     assert(location::shareScope(FAMILY) == 0);
 }
 
+void checkLocationWindows(meshtastic_MeshPacket packet, const CryptoKey &key)
+{
+    resetChannels(privateFixture(90));
+    resetChannels(key);
+    for (size_t i = 0; i < data::MAX_LOCATIONS; ++i) {
+        packet.from = 1000 + i;
+        ++packet.id;
+        tagPeer(packet, key);
+        location::receive(packet);
+    }
+    const auto previousFix = gpsFix;
+    gpsFix.longitudeI += 10000;
+    std::array<location::FamilyMember, data::MAX_LOCATIONS> full{};
+    std::array<location::FamilyMember, 3> visible{};
+    bool ownFresh = false;
+    assert(location::list(full.data(), full.size(), ownFresh) == full.size() && ownFresh);
+    assert(location::list(visible.data(), 2, ownFresh) == 2 && ownFresh && visible[0].sender == full[0].sender &&
+           visible[1].sender == full[1].sender);
+
+    const auto check = [&](size_t capacity, size_t requested, size_t expectedOffset) {
+        const auto window = location::listWindow(visible.data(), capacity, requested);
+        assert(window.total == full.size() && window.count == capacity && window.offset == expectedOffset && window.ownFresh);
+        for (size_t i = 0; i < window.count; ++i) {
+            const auto &expected = full[expectedOffset + i];
+            const auto &member = visible[i];
+            assert(member.sender == expected.sender && member.ageSeconds == expected.ageSeconds && member.stale == expected.stale);
+            assert(member.hasDistance && expected.hasDistance && member.distanceMeters == expected.distanceMeters);
+            assert(std::strcmp(member.direction, expected.direction) == 0 && member.reportAgeSeconds == expected.reportAgeSeconds);
+        }
+    };
+    check(3, 0, 0);
+    check(3, 4, 4);
+    check(3, SIZE_MAX, full.size() - 3);
+    check(2, SIZE_MAX, full.size() - 2);
+
+    install(FAMILY, "Family", privateFixture(91));
+    const auto replaced = location::listWindow(visible.data(), 2, SIZE_MAX);
+    assert(replaced.total == 0 && replaced.offset == 0 && replaced.count == 0);
+    gpsFix = previousFix;
+}
+
 int main()
 {
     const auto key = privateFixture(20);
@@ -591,5 +634,6 @@ int main()
     checkStockReceive(sent, key);
     const auto peer = checkReceive(sent, key);
     checkUnsafeChannels(peer, key);
+    checkLocationWindows(peer, key);
     std::cout << "Family location backend send binding, stock fixes, legacy authentication, and channel privacy checks passed\n";
 }

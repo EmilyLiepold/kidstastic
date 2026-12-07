@@ -10,6 +10,7 @@ enum nvs_open_mode_t { NVS_READONLY, NVS_READWRITE };
 constexpr esp_err_t ESP_OK = 0;
 constexpr esp_err_t ESP_FAIL = -1;
 constexpr esp_err_t ESP_ERR_NVS_NOT_FOUND = 0x1102;
+constexpr esp_err_t ESP_ERR_NVS_TYPE_MISMATCH = 0x1103;
 constexpr esp_err_t ESP_ERR_NVS_INVALID_LENGTH = 0x110c;
 
 esp_err_t nvs_open(const char *, nvs_open_mode_t, nvs_handle_t *);

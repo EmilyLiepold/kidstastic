@@ -98,7 +98,7 @@ The host harness exercises the chat controller, RGB565 renderer, and raw Pager k
 SANITIZE=1 bash tests/run.sh /path/to/patched/firmware
 ```
 
-Set `PAGER_PREVIEW_DIR` to save native 480 × 222 host-rendered PPM frames.
+Set `PAGER_PREVIEW_DIR` to save native 480 × 222 host-rendered PPM frames. The harness also counts the pixel bytes needed to replay those display updates. Run `bash tests/render-bench/run.sh /path/to/patched/firmware` to measure host CPU time for an empty inbox, a 40-message conversation, scrolling, new arrivals, composition, and the emoji picker. Compare runs on the same machine and compiler. The final digest covers color and monochrome screen output.
 
 ## Source
 
