@@ -14067,7 +14067,7 @@ index f780fb3c06f2c3cc8d84475c05fa5be9b4867970..a80df912b573809b68c59c3eef90dd50
 +#endif
 diff --git a/src/graphics/PagerFamilyBrightness.cpp b/src/graphics/PagerFamilyBrightness.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..a30aa37b9432318f14dde9a826317177426d1458
+index 0000000000000000000000000000000000000000..2657e1ac3d1b598ff9e954453e1e176365308e02
 --- /dev/null
 +++ b/src/graphics/PagerFamilyBrightness.cpp
 @@ -0,0 +1,56 @@
@@ -14093,7 +14093,7 @@ index 0000000000000000000000000000000000000000..a30aa37b9432318f14dde9a826317177
 +{
 +    const auto previous = uiconfig.screen_brightness;
 +    if (mode != getMode()) {
-+        uiconfig.screen_brightness = level(mode);
++        uiconfig.screen_brightness = savedLevel(mode);
 +        if (!nodeDB || !nodeDB->saveProto(uiconfigFileName, meshtastic_DeviceUIConfig_size, &meshtastic_DeviceUIConfig_msg,
 +                                          &uiconfig)) {
 +            uiconfig.screen_brightness = previous;
@@ -14129,10 +14129,10 @@ index 0000000000000000000000000000000000000000..a30aa37b9432318f14dde9a826317177
 +#endif
 diff --git a/src/graphics/PagerFamilyBrightness.h b/src/graphics/PagerFamilyBrightness.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..b1550e2978cfc7f327d3aa7188e97128b8dce114
+index 0000000000000000000000000000000000000000..d43b1c5f88af104b40475ae62812110e35cdd56b
 --- /dev/null
 +++ b/src/graphics/PagerFamilyBrightness.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,81 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -14151,7 +14151,10 @@ index 0000000000000000000000000000000000000000..b1550e2978cfc7f327d3aa7188e97128
 +    Reason reason = Reason::Selected;
 +};
 +
-+constexpr uint8_t level(Mode mode) { return mode == Mode::Low ? 64 : mode == Mode::Outdoor ? 254 : 172; }
++// Keep the stored mode codes stable so an app-only update preserves the selected profile.
++constexpr uint8_t savedLevel(Mode mode) { return mode == Mode::Low ? 64 : mode == Mode::Outdoor ? 254 : 172; }
++// AW9364 current steps 3, 4 and 11. These are output levels, not persistence codes.
++constexpr uint8_t level(Mode mode) { return mode == Mode::Low ? 48 : mode == Mode::Outdoor ? 172 : 64; }
 +constexpr Mode fromSavedLevel(uint8_t value)
 +{
 +    return value != 0 && value <= 64 ? Mode::Low : value >= 240 ? Mode::Outdoor : Mode::Normal;
@@ -14288,7 +14291,7 @@ index 0000000000000000000000000000000000000000..78e4994768ff468534d51bcd8baee8be
 +#endif
 diff --git a/src/graphics/PagerBacklight.h b/src/graphics/PagerBacklight.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c654f98b32d2bd4f3a64acf194aef49f6e164754
+index 0000000000000000000000000000000000000000..2b7a43587ebbb81c3b5e434fee702f8aa55fc054
 --- /dev/null
 +++ b/src/graphics/PagerBacklight.h
 @@ -0,0 +1,68 @@
@@ -14355,7 +14358,7 @@ index 0000000000000000000000000000000000000000..c654f98b32d2bd4f3a64acf194aef49f
 +    }
 +
 +    bool awake = false;
-+    uint8_t selected = 172; // Match the existing Normal mode before Screen setup.
++    uint8_t selected = 64; // Match the existing Normal mode before Screen setup.
 +    uint8_t applied = 0;
 +};
 +
