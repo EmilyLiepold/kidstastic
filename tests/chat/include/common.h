@@ -57,9 +57,10 @@ constexpr int meshtastic_MeshPacket_decoded_tag = 4;
 constexpr int meshtastic_PortNum_TEXT_MESSAGE_APP = 1;
 constexpr int meshtastic_Config_LoRaConfig_RegionCode_UNSET = 0;
 struct PacketData { int portnum=1; struct { size_t size = 0; uint8_t bytes[237]={}; } payload; };
-struct meshtastic_MeshPacket { uint32_t from=1; uint32_t to=NODENUM_BROADCAST; bool pki_encrypted=false; uint32_t id=89;
+struct _meshtastic_MeshPacket { uint32_t from=1; uint32_t to=NODENUM_BROADCAST; bool pki_encrypted=false; uint32_t id=89;
     ChannelIndex channel=2;
     int which_payload_variant=meshtastic_MeshPacket_decoded_tag; PacketData decoded; };
+using meshtastic_MeshPacket = _meshtastic_MeshPacket;
 struct Security { Key private_key; };
 struct Radio { bool tx_enabled=true; int region=1; };
 struct FakeConfig { Security security; Radio lora; };
@@ -79,8 +80,10 @@ struct Screen {
     void runNow() { ++wakeRequests; }
     void setFastFramerate() {}
     bool isOverlayBannerShowing() const { return overlayShowing; }
+    bool isFamilyFrameActive() const { return familyFrameActive; }
     int wakeRequests = 0;
     bool overlayShowing = false;
+    bool familyFrameActive = true;
 };
 }
 extern graphics::Screen *screen;

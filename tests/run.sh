@@ -51,6 +51,7 @@ fi
 
 bash "$tests/emoji-catalog/run.sh" "$firmware"
 bash "$tests/emoji-keyboard/run.sh" "$firmware"
+bash "$tests/reminder-input/run.sh" "$firmware"
 
 proto_flags=(-I "$source" -I "$source/mesh/generated" -I "$dependencies/Nanopb")
 "$cxx" "${flags[@]}" -I "$tests/channel/include" "${proto_flags[@]}" \
@@ -78,6 +79,11 @@ bash "$tests/position-isolation/run.sh" "$firmware"
     "$source/graphics/PagerFamilyAlerts.cpp" "$tests/alerts/check.cpp" -o alerts
 ./alerts
 
+python3 "$tests/reminder/extract.py" "$source/modules/ExternalNotificationModule.cpp" > reminder-methods.inc
+"$cxx" "${flags[@]}" -I "$scratch" -I "$tests/alerts/include" -I "$source" \
+    "$source/graphics/PagerFamilyReminder.cpp" "$tests/reminder/check.cpp" -o reminder
+./reminder
+
 python3 "$tests/router/extract.py" "$firmware" > selected-methods.inc
 "$cxx" "${flags[@]}" -I "$scratch" "$tests/router/check.cpp" -o router
 ./router
@@ -86,8 +92,11 @@ python3 "$tests/radio-result/extract.py" "$firmware" > radio-methods.inc
 "$cxx" "${flags[@]}" -I "$scratch" "$tests/radio-result/check.cpp" -o radio-result
 ./radio-result
 
-tone="$(sed -n 's/.*familyRingtone\[\] = "\([^"]*\)";/\1/p' "$source/modules/ExternalNotificationModule.cpp")"
+notification_source="$source/modules/ExternalNotificationModule.cpp"
+tone="$(sed -n 's/.*familyRingtone\[\] = "\([^"]*\)";/\1/p' "$notification_source")"
 test -n "$tone"
-"$cxx" "${flags[@]}" -I "$tests/alerts/include" -I "$audio" "-DFAMILY_TONE=\"$tone\"" \
+sed -n '/^void ExternalNotificationModule::playFamilyAlert()$/,/^}$/p' "$notification_source" > family-alert-output.inc
+test -s family-alert-output.inc
+"$cxx" "${flags[@]}" -I "$scratch" -I "$tests/alerts/include" -I "$audio" "-DFAMILY_TONE=\"$tone\"" \
     "$audio/AudioGeneratorRTTTL.cpp" "$tests/alerts/check-tone.cpp" -o tone
 ./tone

@@ -8,6 +8,8 @@ The only exposed configuration on the device is the notification style (off, vib
 
 Use a stock Meshtastic app to configure the radios and share a `Family` channel with a randomly generated 16- or 32-byte key. Use matching LoRa settings and the same channel key on both radios. Configure quick replies in the app’s Canned Message module. See the [Meshtastic channel guide](https://meshtastic.org/docs/software/android/user/messages-and-channels/).
 
+An unread Family conversation can alert once more after two minutes. A real key press or wheel action dismisses the pending reminder. Messages that arrive while the latest chat is already visible clear the reminder once they are drawn. The repeat uses the current Sound or Vibrate setting and respects both mute and Off.
+
 ## Emoji in Family messages
 
 While writing a message, tap Space to type a space or hold it for about 600 ms and release to open the emoji picker. Turn the wheel to browse favorites and the rest of the catalog. Press the wheel or Enter to add the highlighted emoji to the draft, or press Backspace to return to the draft. Review the message before sending. Emoji count toward the 200-byte limit, and Backspace in the draft removes the whole emoji.

@@ -3,6 +3,7 @@
 #include "graphics/PagerFamilyChatView.h"
 #include "graphics/PagerFamilyEmoji.h"
 #include "graphics/PagerFamilyLocation.h"
+#include "graphics/PagerFamilyReminder.h"
 #include "graphics/PagerFamilyUI.h"
 #include "graphics/TFTDisplay.h"
 #ifndef CONTROLLER_ONLY
@@ -25,6 +26,7 @@ namespace ui = graphics::PagerFamilyUI;
 namespace alerts = graphics::PagerFamilyAlerts;
 namespace emoji = graphics::PagerFamilyEmoji;
 namespace location = graphics::PagerFamilyLocation;
+namespace reminder = graphics::PagerFamilyReminder;
 
 NodeDB db;
 NodeDB *nodeDB = &db;
@@ -52,6 +54,14 @@ bool alerts::setMode(Mode mode)
     savedMode = mode;
     return true;
 }
+
+std::vector<std::pair<uint32_t, bool>> reminderReceipts;
+std::vector<std::pair<uint32_t, uint32_t>> reminderPaints;
+void reminder::onAcceptedMessage(const meshtastic_MeshPacket &packet, bool visibleBeforeArrival)
+{
+    reminderReceipts.emplace_back(packet.id, visibleBeforeArrival);
+}
+void reminder::onMessagePainted(uint32_t sender, uint32_t id) { reminderPaints.emplace_back(sender, id); }
 
 bool sharing = false;
 bool failShareSave = false;
@@ -1339,6 +1349,100 @@ void checkFindFamily()
     receiveState = location::ReceiveStatus::Waiting;
 }
 
+void checkReminderVisibility()
+{
+    freshChat();
+    reminderReceipts.clear();
+    reminderPaints.clear();
+    assert(ui::isLatestFamilyChatVisible());
+    ui::onFamilyMessage(packet("  \t\n"));
+    auto outsideFamily = packet("Another channel");
+    outsideFamily.channel = 1;
+    ui::onFamilyMessage(outsideFamily);
+    assert(reminderReceipts.empty());
+
+    const auto firstVisible = packet("Visible before redraw");
+    const auto latestVisible = packet("Newest before redraw");
+    ui::onFamilyMessage(firstVisible);
+    ui::onFamilyMessage(latestVisible);
+    assert((reminderReceipts == std::vector<std::pair<uint32_t, bool>>{{firstVisible.id, true}, {latestVisible.id, true}}));
+    assert(reminderPaints.empty());
+    draw(Page::Chat);
+    draw(Page::Chat);
+    const std::vector<std::pair<uint32_t, uint32_t>> painted{{latestVisible.from, latestVisible.id}};
+    assert(reminderPaints == painted);
+
+    const auto interrupted = packet("A stock overlay appeared before repaint");
+    ui::onFamilyMessage(interrupted);
+    assert(reminderReceipts.back() == std::make_pair(interrupted.id, true));
+    fakeScreen.overlayShowing = true;
+    draw(Page::Chat);
+    fakeScreen.overlayShowing = false;
+    draw(Page::Chat);
+    assert(reminderPaints == painted);
+
+    fakeScreen.overlayShowing = true;
+    assert(!ui::isLatestFamilyChatVisible());
+    const auto covered = packet("Behind an overlay");
+    ui::onFamilyMessage(covered);
+    assert(reminderReceipts.back() == std::make_pair(covered.id, false));
+    draw(Page::Chat);
+    fakeScreen.overlayShowing = false;
+    assert(!ui::isLatestFamilyChatVisible());
+    draw(Page::Chat);
+    assert(reminderPaints == painted);
+
+    fakeScreen.familyFrameActive = false;
+    assert(!ui::isLatestFamilyChatVisible());
+    const auto stockPage = packet("Stock screen was open");
+    ui::onFamilyMessage(stockPage);
+    assert(reminderReceipts.back() == std::make_pair(stockPage.id, false));
+    fakeScreen.familyFrameActive = true;
+    draw(Page::Chat);
+    assert(reminderPaints == painted);
+
+    ui::setScreenAwake(false);
+    assert(!ui::isLatestFamilyChatVisible());
+    const auto asleep = packet("Screen was asleep");
+    ui::onFamilyMessage(asleep);
+    assert(reminderReceipts.back() == std::make_pair(asleep.id, false));
+    ui::setScreenAwake(true);
+    ui::resetToHome();
+    assert(!ui::isLatestFamilyChatVisible());
+    draw(Page::Chat);
+    assert(ui::isLatestFamilyChatVisible() && reminderPaints == painted);
+
+    select();
+    assert(!ui::isLatestFamilyChatVisible());
+    const auto inMenu = packet("Reply menu was open");
+    ui::onFamilyMessage(inMenu);
+    assert(reminderReceipts.back() == std::make_pair(inMenu.id, false));
+    input(INPUT_BROKER_BACK);
+    draw(Page::Chat);
+    assert(reminderPaints == painted);
+
+    incoming(std::string(190, 'W'));
+    draw(Page::Chat);
+    const auto paintsBeforeScroll = reminderPaints;
+    previous();
+    draw(Page::Chat);
+    assert(snapshot.maxScroll > 0 && !ui::isLatestFamilyChatVisible());
+    const auto awayFromLatest = packet("While reading earlier messages");
+    ui::onFamilyMessage(awayFromLatest);
+    assert(reminderReceipts.back() == std::make_pair(awayFromLatest.id, false));
+    draw(Page::Chat);
+    next(30);
+    draw(Page::Chat);
+    assert(ui::isLatestFamilyChatVisible() && reminderPaints == paintsBeforeScroll);
+
+    ++channels.slots[2].settings.psk.bytes[0];
+    assert(!ui::isLatestFamilyChatVisible());
+    draw(Page::Chat);
+    assert(ui::isLatestFamilyChatVisible());
+    reminderReceipts.clear();
+    reminderPaints.clear();
+}
+
 void checkRandomizedInteractions()
 {
     freshChat();
@@ -1640,6 +1744,7 @@ int main()
     checkFindFamily();
     checkEmojiPicker();
     checkDeskChatColumns();
+    checkReminderVisibility();
     checkRandomizedInteractions();
 #ifdef CONTROLLER_ONLY
     std::cout << "Pager Family controller checks passed\n";

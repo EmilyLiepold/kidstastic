@@ -1,9 +1,22 @@
 #include "AudioGeneratorRTTTL.h"
+#include <array>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
 #include <vector>
+
+namespace graphics::PagerFamilyAlerts
+{
+enum class Mode { Off, Vibrate, Sound };
+static Mode mode = Mode::Off;
+Mode getMode() { return mode; }
+} // namespace graphics::PagerFamilyAlerts
+
+namespace
+{
+
+constexpr int SAMPLE_RATE = 22050;
 
 struct ToneFile : AudioFileSource {
     std::string_view data = FAMILY_TONE;
@@ -18,26 +31,107 @@ struct ToneFile : AudioFileSource {
 };
 
 struct Capture : AudioOutput {
-    std::vector<int> noteStarts;
-    std::vector<int> noteLengths;
+    struct Pulse {
+        int start;
+        int length = 0;
+        int transitions = 0;
+    };
+
+    std::vector<Pulse> pulses;
     int samples = 0;
-    bool playing = false;
+    int16_t previousSample = 0;
+
     bool begin() override { return true; }
     bool ConsumeSample(int16_t pair[2]) override
     {
         assert(pair[0] == pair[1]);
-        const bool voiced = pair[0] != 0;
-        if (voiced && !playing) {
-            noteStarts.push_back(samples);
-            noteLengths.push_back(0);
+        if (pair[0] != 0) {
+            if (!previousSample)
+                pulses.push_back({samples});
+            else if (pair[0] != previousSample)
+                ++pulses.back().transitions;
+            ++pulses.back().length;
         }
-        if (voiced)
-            ++noteLengths.back();
-        playing = voiced;
+        previousSample = pair[0];
         ++samples;
         return true;
     }
 };
+
+struct HapticDriver {
+    std::array<uint8_t, 2> waveform{0xff, 0xff};
+    unsigned waveformWrites = 0;
+    unsigned starts = 0;
+
+    void setWaveform(uint8_t slot, uint8_t effect)
+    {
+        assert(slot < waveform.size());
+        waveform[slot] = effect;
+        ++waveformWrites;
+    }
+    void go() { ++starts; }
+};
+
+struct Speaker {
+    std::string_view tone;
+    unsigned starts = 0;
+
+    void beginRttl(const void *data, uint32_t length)
+    {
+        tone = {static_cast<const char *>(data), length};
+        ++starts;
+    }
+};
+
+HapticDriver drv;
+Speaker *audioThread = nullptr;
+constexpr char familyRingtone[] = FAMILY_TONE;
+
+class ExternalNotificationModule
+{
+  public:
+    void playFamilyAlert();
+
+  private:
+    bool familySoundPlaying = false;
+};
+
+#include "family-alert-output.inc"
+
+void checkFamilyOutputs()
+{
+    using graphics::PagerFamilyAlerts::Mode;
+    using graphics::PagerFamilyAlerts::mode;
+
+    ExternalNotificationModule notifications;
+    Speaker speaker;
+    audioThread = &speaker;
+    notifications.playFamilyAlert();
+    assert(drv.waveformWrites == 0 && drv.starts == 0 && speaker.starts == 0);
+
+    mode = Mode::Vibrate;
+    notifications.playFamilyAlert();
+    assert(drv.waveformWrites == 2 && drv.waveform[0] == 14 && drv.waveform[1] == 0 && drv.starts == 1);
+    assert(speaker.starts == 0);
+
+    mode = Mode::Sound;
+    audioThread = nullptr;
+    notifications.playFamilyAlert();
+    assert(drv.waveformWrites == 2 && drv.starts == 1 && speaker.starts == 0);
+
+    audioThread = &speaker;
+    notifications.playFamilyAlert();
+    notifications.playFamilyAlert();
+    assert(drv.waveformWrites == 2 && drv.starts == 1 && speaker.starts == 1 && speaker.tone == FAMILY_TONE);
+
+    mode = Mode::Off;
+    notifications.playFamilyAlert();
+    assert(drv.waveformWrites == 2 && drv.starts == 1 && speaker.starts == 1);
+    audioThread = nullptr;
+    std::puts("Family Vibrate drives only the motor, Sound drives only the speaker, and Off drives neither.");
+}
+
+} // namespace
 
 int main()
 {
@@ -48,12 +142,19 @@ int main()
     int iterations = 0;
     while (generator.loop())
         assert(++iterations < 16);
-    assert(capture.noteStarts.size() == 4);
-    const int gapWithinPair = capture.noteStarts[1] - capture.noteStarts[0] - capture.noteLengths[0];
-    const int gapBetweenPairs = capture.noteStarts[2] - capture.noteStarts[1] - capture.noteLengths[1];
-    assert(gapWithinPair > 0 && gapBetweenPairs > 3 * gapWithinPair);
-    for (const int length : capture.noteLengths)
-        assert(length > 1500 && length < 2000);
-    assert(capture.samples > 12000 && capture.samples < 14000);
-    std::printf("Stock RTTTL generator rendered four pulses in %.0f ms\n", 1000.0 * capture.samples / 22050);
+
+    const auto &pulses = capture.pulses;
+    assert(pulses.size() == 4);
+    const int firstGap = pulses[1].start - pulses[0].start - pulses[0].length;
+    const int betweenPairs = pulses[2].start - pulses[1].start - pulses[1].length;
+    const int secondGap = pulses[3].start - pulses[2].start - pulses[2].length;
+    assert(firstGap > 0 && secondGap == firstGap && betweenPairs > 3 * firstGap);
+    for (const auto &pulse : pulses)
+        assert(1000 * pulse.length / SAMPLE_RATE >= 170 && 1000 * pulse.length / SAMPLE_RATE <= 210);
+    assert(pulses[0].transitions == pulses[2].transitions && pulses[1].transitions == pulses[3].transitions);
+    assert(pulses[0].transitions < pulses[1].transitions);
+    const double durationMs = 1000.0 * capture.samples / SAMPLE_RATE;
+    assert(durationMs >= 1000 && durationMs <= 1200);
+    std::printf("Stock RTTTL generator rendered four pulses in %.0f ms\n", durationMs);
+    checkFamilyOutputs();
 }

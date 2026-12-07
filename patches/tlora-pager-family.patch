@@ -1,5 +1,5 @@
 diff --git a/src/graphics/Screen.cpp b/src/graphics/Screen.cpp
-index 39de336ea9c1d7d51b767d253acae2467c233eb0..48371cda903154b2c3a79dfcd1c55f5025388568 100644
+index 39de336ea9c1d7d51b767d253acae2467c233eb0..07c3d4b5a4ee51583c2a611b278a55f3046e458a 100644
 --- a/src/graphics/Screen.cpp
 +++ b/src/graphics/Screen.cpp
 @@ -29,6 +29,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
@@ -92,6 +92,20 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..48371cda903154b2c3a79dfcd1c55f50
      return 0;
  }
  
+@@ -2034,6 +2072,13 @@ bool Screen::isOverlayBannerShowing()
+     return NotificationRenderer::isOverlayBannerShowing();
+ }
+ 
++#ifdef PAGER_FAMILY_UI
++bool Screen::isFamilyFrameActive() const
++{
++    return showingNormalScreen && !error_code;
++}
++#endif
++
+ } // namespace graphics
+ 
+ #else
 diff --git a/src/graphics/TFTDisplay.cpp b/src/graphics/TFTDisplay.cpp
 index ea700ef3eb966e68a2d34ab05763705197f1155d..21e957035fa3de29df9edbccc49bd2a69d6ecdd1 100644
 --- a/src/graphics/TFTDisplay.cpp
@@ -748,7 +762,7 @@ index f6cb4d0117a12c50cb62b709e24e03caaaefd00c..7ed66d018752b46112522c7fd7957da4
      int splitConfiguredMessages();
      int getNextIndex();
 diff --git a/src/modules/ExternalNotificationModule.cpp b/src/modules/ExternalNotificationModule.cpp
-index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..83c4f4e54908300d358c28a59b7926da6ea553c4 100644
+index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fc19de86c6f31dd1f39aa684af017e68c74aa656 100644
 --- a/src/modules/ExternalNotificationModule.cpp
 +++ b/src/modules/ExternalNotificationModule.cpp
 @@ -24,6 +24,12 @@
@@ -764,31 +778,35 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..83c4f4e54908300d358c28a59b7926da
  #if defined(HAS_RGB_LED)
  #include "AmbientLightingThread.h"
  uint8_t red = 0;
-@@ -67,8 +73,23 @@ uint32_t externalTurnedOn[3] = {};
+@@ -67,8 +73,27 @@ uint32_t externalTurnedOn[3] = {};
  
  static const char *rtttlConfigFile = "/prefs/ringtone.proto";
  
 +#ifdef PAGER_FAMILY_UI
 +// Two quick pairs, with a slightly longer gap between them.
-+static constexpr char familyRingtone[] = "Comms:d=16,o=6,b=180:c,32p,e,8p,c,32p,e,32p";
++static constexpr char familyRingtone[] = "Comms:d=8,o=6,b=160:c,32p,e,8p,c,32p,e,32p";
 +#endif
 +
  int32_t ExternalNotificationModule::runOnce()
  {
 +#ifdef PAGER_FAMILY_UI
-+    if (!familySoundPlaying)
-+        return INT32_MAX;
-+    if (!isSilenced && graphics::PagerFamilyAlerts::getMode() == graphics::PagerFamilyAlerts::Mode::Sound &&
-+        audioThread->isPlaying())
-+        return EXT_NOTIFICATION_FAST_THREAD_MS;
-+    audioThread->stop();
-+    familySoundPlaying = false;
-+    return INT32_MAX;
++    const auto context = familyReminderContext();
++    const auto due = familyReminder.check(millis(), context);
++    if (due.repeat && graphics::PagerFamilyReminder::inputGeneration() == context.localInputGeneration)
++        playFamilyAlert();
++    if (familySoundPlaying) {
++        if (context.enabled && graphics::PagerFamilyAlerts::getMode() == graphics::PagerFamilyAlerts::Mode::Sound &&
++            audioThread->isPlaying())
++            return EXT_NOTIFICATION_FAST_THREAD_MS;
++        audioThread->stop();
++        familySoundPlaying = false;
++    }
++    return due.waitMs;
 +#else
      if (!moduleConfig.external_notification.enabled) {
          return INT32_MAX; // we don't need this thread here...
      } else {
-@@ -157,6 +178,7 @@ int32_t ExternalNotificationModule::runOnce()
+@@ -157,6 +182,7 @@ int32_t ExternalNotificationModule::runOnce()
  
          return delay;
      }
@@ -796,8 +814,31 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..83c4f4e54908300d358c28a59b7926da
  }
  
  /**
-@@ -246,6 +268,13 @@ bool ExternalNotificationModule::nagging()
+@@ -173,7 +199,12 @@ bool ExternalNotificationModule::canBuzz()
  
+ bool ExternalNotificationModule::wantPacket(const meshtastic_MeshPacket *p)
+ {
++#ifdef PAGER_FAMILY_UI
++    (void)p;
++    return false;
++#else
+     return MeshService::isTextPayload(p);
++#endif
+ }
+ 
+ /**
+@@ -244,8 +275,24 @@ bool ExternalNotificationModule::nagging()
+     return isNagging;
+ }
+ 
++void ExternalNotificationModule::setMute(bool mute)
++{
++    isSilenced = mute;
++#ifdef PAGER_FAMILY_UI
++    familyReminderSettingsChanged();
++#endif
++}
++
  void ExternalNotificationModule::stopNow()
  {
 +#ifdef PAGER_FAMILY_UI
@@ -806,11 +847,12 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..83c4f4e54908300d358c28a59b7926da
 +        familySoundPlaying = false;
 +    }
 +    drv.stop();
++    familyReminderSettingsChanged();
 +#else
      LOG_INFO("Turning off external notification: ");
      LOG_INFO("Stop RTTTL playback");
      rtttl::stop();
-@@ -275,6 +304,7 @@ void ExternalNotificationModule::stopNow()
+@@ -275,6 +322,7 @@ void ExternalNotificationModule::stopNow()
      pinMode(0, INPUT);
  #endif
  #endif
@@ -818,7 +860,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..83c4f4e54908300d358c28a59b7926da
  }
  
  ExternalNotificationModule::ExternalNotificationModule()
-@@ -307,7 +337,7 @@ ExternalNotificationModule::ExternalNotificationModule()
+@@ -307,7 +355,7 @@ ExternalNotificationModule::ExternalNotificationModule()
      // moduleConfig.external_notification.alert_message_buzzer = true;
  
      if (moduleConfig.external_notification.enabled) {
@@ -827,26 +869,81 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..83c4f4e54908300d358c28a59b7926da
          if (inputBroker) // put our callback in the inputObserver list
              inputObserver.observe(inputBroker);
  #endif
-@@ -356,12 +386,40 @@ ExternalNotificationModule::ExternalNotificationModule()
+@@ -356,12 +404,101 @@ ExternalNotificationModule::ExternalNotificationModule()
          }
      } else {
          LOG_INFO("External Notification Module Disabled");
 +#ifndef PAGER_FAMILY_UI
          disable();
 +#endif
++    }
++}
++
++#ifdef PAGER_FAMILY_UI
++namespace graphics::PagerFamilyReminder
++{
++
++void onAcceptedMessage(const meshtastic_MeshPacket &packet, bool visibleBeforeArrival)
++{
++    if (externalNotificationModule)
++        externalNotificationModule->notifyFamilyMessage(packet, visibleBeforeArrival);
++}
++
++void onMessagePainted(uint32_t sender, uint32_t packetId)
++{
++    if (externalNotificationModule)
++        externalNotificationModule->familyMessagePainted(sender, packetId);
++}
++
++void onSettingsChanged()
++{
++    if (externalNotificationModule)
++        externalNotificationModule->familyReminderSettingsChanged();
++}
++
++} // namespace graphics::PagerFamilyReminder
++
++graphics::PagerFamilyReminder::Context ExternalNotificationModule::familyReminderContext() const
++{
++    const uint32_t generation = graphics::PagerFamilyChannel::fingerprint();
++    const int index = generation ? graphics::PagerFamilyChannel::find() : -1;
++    bool enabled = index >= 0 && !isSilenced && graphics::PagerFamilyAlerts::getMode() != graphics::PagerFamilyAlerts::Mode::Off;
++    if (enabled) {
++        const auto &channel = channels.getByIndex(index).settings;
++        enabled = !channel.has_module_settings || !channel.module_settings.is_muted;
      }
++    return {generation, graphics::PagerFamilyReminder::inputGeneration(), enabled};
  }
  
- ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshPacket &mp)
- {
-+#ifdef PAGER_FAMILY_UI
-+    if (isSilenced || !graphics::PagerFamilyChannel::matches(mp))
-+        return ProcessMessage::CONTINUE;
++void ExternalNotificationModule::notifyFamilyMessage(const meshtastic_MeshPacket &packet, bool visibleBeforeArrival)
++{
++    if (!graphics::PagerFamilyChannel::matches(packet))
++        return;
++    if (familyReminder.accept(millis(), familyReminderContext(), packet.from, packet.id, visibleBeforeArrival)) {
++        playFamilyAlert();
++        setIntervalFromNow(0);
++    }
++}
 +
-+    const auto &channel = channels.getByIndex(mp.channel).settings;
-+    if (channel.has_module_settings && channel.module_settings.is_muted)
-+        return ProcessMessage::CONTINUE;
++void ExternalNotificationModule::familyMessagePainted(uint32_t sender, uint32_t packetId)
++{
++    familyReminder.painted(sender, packetId);
++    if (!familySoundPlaying && !familyReminder.pending())
++        setIntervalFromNow(INT32_MAX);
++}
 +
++void ExternalNotificationModule::familyReminderSettingsChanged()
++{
++    const auto context = familyReminderContext();
++    familyReminder.refresh(context);
++    if (familySoundPlaying && !context.enabled)
++        setIntervalFromNow(0);
++    else if (!familySoundPlaying && !familyReminder.pending())
++        setIntervalFromNow(INT32_MAX);
++}
++
++void ExternalNotificationModule::playFamilyAlert()
++{
 +    switch (graphics::PagerFamilyAlerts::getMode()) {
 +    case graphics::PagerFamilyAlerts::Mode::Off:
 +        break;
@@ -859,16 +956,22 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..83c4f4e54908300d358c28a59b7926da
 +        if (audioThread && !familySoundPlaying) {
 +            audioThread->beginRttl(familyRingtone, sizeof(familyRingtone) - 1);
 +            familySoundPlaying = true;
-+            setIntervalFromNow(0);
 +        }
 +        break;
 +    }
++}
++#endif
++
+ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshPacket &mp)
+ {
++#ifdef PAGER_FAMILY_UI
++    (void)mp;
 +#else
 +
      // Trigger external notification if enabled and not muted; isSilenced is from temporary mute toggles
      if (moduleConfig.external_notification.enabled && !isSilenced) {
          if (!isFromUs(&mp)) {
-@@ -460,6 +518,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
+@@ -460,6 +597,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
      } else {
          LOG_INFO("External Notification Module Disabled or muted");
      }
@@ -877,15 +980,52 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..83c4f4e54908300d358c28a59b7926da
      return ProcessMessage::CONTINUE; // Let others look at this message also if they want
  }
 diff --git a/src/modules/ExternalNotificationModule.h b/src/modules/ExternalNotificationModule.h
-index 8781c1ca84a1d1cf7d44f5ec9ccd5814b08852e8..59cda18c3f10cb469236940b1c3bc81890325b84 100644
+index 8781c1ca84a1d1cf7d44f5ec9ccd5814b08852e8..9aad5982adb65b217a51a333a8de37907565fa02 100644
 --- a/src/modules/ExternalNotificationModule.h
 +++ b/src/modules/ExternalNotificationModule.h
-@@ -91,9 +91,13 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
+@@ -41,6 +41,10 @@ class rtttl
+ #include <Arduino.h>
+ #include <functional>
+ 
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyReminder.h"
++#endif
++
+ /*
+  * Radio interface for ExternalNotificationModule
+  *
+@@ -65,7 +69,7 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
+     void setExternalState(uint8_t index = 0, bool on = false);
+     bool getExternal(uint8_t index = 0);
+ 
+-    void setMute(bool mute) { isSilenced = mute; }
++    void setMute(bool mute);
+     bool getMute() { return isSilenced; }
+ 
+     bool canBuzz();
+@@ -73,6 +77,12 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
+ 
+     void stopNow();
+ 
++#ifdef PAGER_FAMILY_UI
++    void notifyFamilyMessage(const meshtastic_MeshPacket &packet, bool visibleBeforeArrival);
++    void familyMessagePainted(uint32_t sender, uint32_t packetId);
++    void familyReminderSettingsChanged();
++#endif
++
+     void handleGetRingtone(const meshtastic_MeshPacket &req, meshtastic_AdminMessage *response);
+     void handleSetRingtone(const char *from_msg);
+ 
+@@ -91,9 +101,17 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
  
      bool isSilenced = false;
  
 +#ifdef PAGER_FAMILY_UI
 +    bool familySoundPlaying = false;
++    graphics::PagerFamilyReminder::Episode familyReminder;
++
++    graphics::PagerFamilyReminder::Context familyReminderContext() const;
++    void playFamilyAlert();
 +#endif
 +
      virtual AdminMessageHandleResult handleAdminMessageForModule(const meshtastic_MeshPacket &mp,
@@ -2237,10 +2377,10 @@ index 0000000000000000000000000000000000000000..5ae58dd7fc9ee35bb3ecf9736c82c12e
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7681d97e75ab133f154634187598575fcfe80890
+index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc0b4e1a3c
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,791 @@
+@@ -0,0 +1,827 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2254,6 +2394,7 @@ index 0000000000000000000000000000000000000000..7681d97e75ab133f154634187598575f
 +#include "graphics/PagerFamilyChatView.h"
 +#include "graphics/PagerFamilyEmoji.h"
 +#include "graphics/PagerFamilyLocation.h"
++#include "graphics/PagerFamilyReminder.h"
 +#include "graphics/Screen.h"
 +#include "main.h"
 +#include "modules/CannedMessageModule.h"
@@ -2261,6 +2402,7 @@ index 0000000000000000000000000000000000000000..7681d97e75ab133f154634187598575f
 +#include <array>
 +#include <cstdio>
 +#include <cstring>
++#include <optional>
 +#include <utility>
 +
 +namespace graphics::PagerFamilyUI
@@ -2285,6 +2427,11 @@ index 0000000000000000000000000000000000000000..7681d97e75ab133f154634187598575f
 +
 +enum class Action { Other, Previous, Next, Select, Back, Cancel, Character, EmojiPrompt };
 +
++struct PendingMessagePaint {
++    uint32_t sender;
++    uint32_t packetId;
++};
++
 +struct View {
 +    Page page = Page::Chat;
 +    Page composeBack = Page::Reply;
@@ -2304,6 +2451,8 @@ index 0000000000000000000000000000000000000000..7681d97e75ab133f154634187598575f
 +    bool followLatest = true;
 +    bool layoutPending = false;
 +    bool unread = false;
++    bool latestChatPainted = false;
++    std::optional<PendingMessagePaint> pendingMessagePaint;
 +    bool confirmShown = false;
 +    bool sendSelected = false;
 +    bool sendFailed = false;
@@ -2335,6 +2484,10 @@ index 0000000000000000000000000000000000000000..7681d97e75ab133f154634187598575f
 +
 +void updatePageActivity()
 +{
++    if (!screenAwake || view.page != Page::Chat || !view.followLatest) {
++        view.latestChatPainted = false;
++        view.pendingMessagePaint.reset();
++    }
 +    if (!screenAwake || view.page != Page::Compose)
 +        activeComposeGeneration = 0;
 +    if (!screenAwake || view.page != Page::Emoji)
@@ -2872,7 +3025,13 @@ index 0000000000000000000000000000000000000000..7681d97e75ab133f154634187598575f
 +    auto text = forDisplay(reinterpret_cast<const char *>(packet.decoded.payload.bytes), packet.decoded.payload.size);
 +    if (!hasText(text))
 +        return;
++    const bool visibleBeforeArrival = isLatestFamilyChatVisible();
++    if (visibleBeforeArrival)
++        view.pendingMessagePaint = PendingMessagePaint{packet.from, packet.id};
++    else
++        view.pendingMessagePaint.reset();
 +    appendMessage({std::move(text), senderName(packet.from), false, Delivery::None, 0, packet.id});
++    PagerFamilyReminder::onAcceptedMessage(packet, visibleBeforeArrival);
 +    if (screen)
 +        screen->runNow();
 +}
@@ -2902,6 +3061,13 @@ index 0000000000000000000000000000000000000000..7681d97e75ab133f154634187598575f
 +{
 +    screenAwake = awake;
 +    updatePageActivity();
++}
++
++bool isLatestFamilyChatVisible()
++{
++    return screen && screenAwake && view.page == Page::Chat && view.followLatest && view.latestChatPainted &&
++           screen->isFamilyFrameActive() && !screen->isOverlayBannerShowing() && channelAvailable() &&
++           familyChannel == PagerFamilyChannel::find() && familyFingerprint == PagerFamilyChannel::fingerprint();
 +}
 +
 +uint32_t emojiComposeScope()
@@ -3000,6 +3166,16 @@ index 0000000000000000000000000000000000000000..7681d97e75ab133f154634187598575f
 +                                         view.emojiPage,
 +                                         view.emojiFull};
 +    const int maxScrollY = PagerFamilyChatView::drawFrame(display, x, y, frame);
++    view.latestChatPainted = page == Page::Chat && screenAwake && screen && screen->isFamilyFrameActive() &&
++                             !frame.showStockOverlay && x == 0 && y == 0 && (frame.followLatest || frame.scrollY >= maxScrollY);
++    if (!view.latestChatPainted) {
++        view.pendingMessagePaint.reset();
++    } else if (view.pendingMessagePaint && !messages.empty() && !messages.back().outgoing &&
++               messages.back().packetId == view.pendingMessagePaint->packetId) {
++        const auto painted = *view.pendingMessagePaint;
++        view.pendingMessagePaint.reset();
++        PagerFamilyReminder::onMessagePainted(painted.sender, painted.packetId);
++    }
 +    if (page != Page::Compose || !screenAwake || frame.showStockOverlay) {
 +        activeComposeGeneration = 0;
 +    } else if (!activeComposeGeneration) {
@@ -3034,10 +3210,10 @@ index 0000000000000000000000000000000000000000..7681d97e75ab133f154634187598575f
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.h b/src/graphics/PagerFamilyUI.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c15c0fb55f3ff93f8716d6a409e04fbee2e02d90
+index 0000000000000000000000000000000000000000..04cfdf344bab0de13c611a5d99289fd3eb8c5d9b
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.h
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,27 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -3056,6 +3232,7 @@ index 0000000000000000000000000000000000000000..c15c0fb55f3ff93f8716d6a409e04fbe
 +
 +void resetToHome();
 +void setScreenAwake(bool awake);
++bool isLatestFamilyChatVisible();
 +uint32_t emojiComposeScope();
 +bool handleInputEvent(const InputEvent &event);
 +void drawFrame(OLEDDisplay *display, OLEDDisplayUiState *state, int16_t x, int16_t y);
@@ -4476,21 +4653,22 @@ index 0000000000000000000000000000000000000000..390d93eb260c53ed6c4c5bcc15d81c63
 +
 +} // namespace graphics::PagerFamilyLocationData
 diff --git a/src/mesh/Channels.cpp b/src/mesh/Channels.cpp
-index 1583567fe605b27b2bee7bc1bda77b30904f4679..3aed34c69e4fd60c4d25e3905b7af5fa5df7ca50 100644
+index 1583567fe605b27b2bee7bc1bda77b30904f4679..fdbc302fa019b102f1e1a8ef4699443f7107a7b3 100644
 --- a/src/mesh/Channels.cpp
 +++ b/src/mesh/Channels.cpp
-@@ -7,6 +7,10 @@
+@@ -7,6 +7,11 @@
  #include "RadioInterface.h"
  #include "configuration.h"
  
 +#ifdef PAGER_FAMILY_UI
 +#include "graphics/PagerFamilyLocation.h"
++#include "graphics/PagerFamilyReminder.h"
 +#endif
 +
  #include <assert.h>
  
  #if !MESHTASTIC_EXCLUDE_MQTT
-@@ -205,7 +209,7 @@ void Channels::initDefaultChannel(ChannelIndex chIndex)
+@@ -205,7 +210,7 @@ void Channels::initDefaultChannel(ChannelIndex chIndex)
      }
  }
  
@@ -4499,7 +4677,7 @@ index 1583567fe605b27b2bee7bc1bda77b30904f4679..3aed34c69e4fd60c4d25e3905b7af5fa
  {
      meshtastic_Channel &ch = getByIndex(chIndex);
      const meshtastic_ChannelSettings &channelSettings = ch.settings;
-@@ -213,23 +217,30 @@ CryptoKey Channels::getKey(ChannelIndex chIndex)
+@@ -213,23 +218,30 @@ CryptoKey Channels::getKey(ChannelIndex chIndex)
      CryptoKey k;
      memset(k.bytes, 0, sizeof(k.bytes)); // In case the user provided a short key, we want to pad the rest with zeros
  
@@ -4535,7 +4713,7 @@ index 1583567fe605b27b2bee7bc1bda77b30904f4679..3aed34c69e4fd60c4d25e3905b7af5fa
              if (pskIndex == 0)
                  k.length = 0; // Turn off encryption
              else {
-@@ -242,12 +253,14 @@ CryptoKey Channels::getKey(ChannelIndex chIndex)
+@@ -242,12 +254,14 @@ CryptoKey Channels::getKey(ChannelIndex chIndex)
          } else if (k.length < 16) {
              // Error! The user specified only the first few bits of an AES128 key.  So by convention we just pad the rest of the
              // key with zeros
@@ -4552,7 +4730,7 @@ index 1583567fe605b27b2bee7bc1bda77b30904f4679..3aed34c69e4fd60c4d25e3905b7af5fa
              k.length = 32;
          }
      }
-@@ -257,7 +270,7 @@ CryptoKey Channels::getKey(ChannelIndex chIndex)
+@@ -257,7 +271,7 @@ CryptoKey Channels::getKey(ChannelIndex chIndex)
  
  /** Given a channel index, change to use the crypto key specified by that index
   */
@@ -4561,7 +4739,7 @@ index 1583567fe605b27b2bee7bc1bda77b30904f4679..3aed34c69e4fd60c4d25e3905b7af5fa
  {
      CryptoKey k = getKey(chIndex);
  
-@@ -266,6 +279,8 @@ int16_t Channels::setCrypto(ChannelIndex chIndex)
+@@ -266,6 +280,8 @@ int16_t Channels::setCrypto(ChannelIndex chIndex)
      else {
          // Tell our crypto engine about the psk
          crypto->setKey(k);
@@ -4570,27 +4748,29 @@ index 1583567fe605b27b2bee7bc1bda77b30904f4679..3aed34c69e4fd60c4d25e3905b7af5fa
          return getHash(chIndex);
      }
  }
-@@ -295,6 +310,9 @@ void Channels::onConfigChanged()
+@@ -295,6 +311,10 @@ void Channels::onConfigChanged()
          if (ch.role == meshtastic_Channel_Role_PRIMARY)
              primaryIndex = i;
      }
 +#ifdef PAGER_FAMILY_UI
 +    graphics::PagerFamilyLocation::channelChanged();
++    graphics::PagerFamilyReminder::onSettingsChanged();
 +#endif
  #if !MESHTASTIC_EXCLUDE_MQTT
      if (channels.anyMqttEnabled() && mqtt && !mqtt->isEnabled()) {
          LOG_DEBUG("MQTT is enabled on at least one channel, so set MQTT thread to run immediately");
-@@ -337,6 +355,9 @@ void Channels::setChannel(const meshtastic_Channel &c)
+@@ -337,6 +357,10 @@ void Channels::setChannel(const meshtastic_Channel &c)
                  channelFile.channels[i].role = meshtastic_Channel_Role_SECONDARY;
  
      old = c; // slam in the new settings/role
 +#ifdef PAGER_FAMILY_UI
 +    graphics::PagerFamilyLocation::channelChanged();
++    graphics::PagerFamilyReminder::onSettingsChanged();
 +#endif
  }
  
  bool Channels::anyMqttEnabled()
-@@ -452,7 +473,7 @@ bool Channels::setDefaultPresetCryptoForHash(ChannelHash channelHash)
+@@ -452,7 +476,7 @@ bool Channels::setDefaultPresetCryptoForHash(ChannelHash channelHash)
   *
   * @return the (0 to 255) hash for that channel - if no suitable channel could be found, return -1
   */
@@ -5011,10 +5191,20 @@ index 96818339c24d50c43932c0228570726ef715443c..078be1b996c302e7fde4881696b5b1a4
      // Even ignored packets get logged in the trace
      p->rx_time = getValidTime(RTCQualityFromNet); // store the arrival timestamp for the phone
 diff --git a/src/modules/AdminModule.cpp b/src/modules/AdminModule.cpp
-index 6c8438bbb76a1933bc41093793789428058cc084..8cf04e823ff058a3f3379e39173e1c982fbf968b 100644
+index 6c8438bbb76a1933bc41093793789428058cc084..245b81e8a218f867495a35017f833717e94709fd 100644
 --- a/src/modules/AdminModule.cpp
 +++ b/src/modules/AdminModule.cpp
-@@ -417,6 +417,9 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
+@@ -14,6 +14,9 @@
+ #endif
+ #include "Router.h"
+ #include "configuration.h"
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyReminder.h"
++#endif
+ #include "main.h"
+ #ifdef ARCH_NRF52
+ #include "main.h"
+@@ -417,6 +420,9 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
      }
  
      case meshtastic_AdminMessage_set_fixed_position_tag: {
@@ -5024,7 +5214,7 @@ index 6c8438bbb76a1933bc41093793789428058cc084..8cf04e823ff058a3f3379e39173e1c98
          LOG_INFO("Client received set_fixed_position command");
          meshtastic_NodeInfoLite *node = nodeDB->getMeshNode(nodeDB->getNodeNum());
          node->has_position = true;
-@@ -429,6 +432,7 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
+@@ -429,6 +435,7 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
              gps->enable();
          // Send our new fixed position to the mesh for good measure
          positionModule->sendOurPosition();
@@ -5032,6 +5222,16 @@ index 6c8438bbb76a1933bc41093793789428058cc084..8cf04e823ff058a3f3379e39173e1c98
  #endif
          break;
      }
+@@ -953,6 +960,9 @@ bool AdminModule::handleSetModuleConfig(const meshtastic_ModuleConfig &c)
+         LOG_INFO("Set module config: External Notification");
+         moduleConfig.has_external_notification = true;
+         moduleConfig.external_notification = c.payload_variant.external_notification;
++#ifdef PAGER_FAMILY_UI
++        graphics::PagerFamilyReminder::onSettingsChanged();
++#endif
+         break;
+     case meshtastic_ModuleConfig_store_forward_tag:
+         LOG_INFO("Set module config: Store & Forward");
 diff --git a/src/modules/PositionModule.cpp b/src/modules/PositionModule.cpp
 index c4ffc9a92bcebe68389302ffd9ba2ba8fec6e22d..27c79c3f64ef719fbc67a11d12766da2fc20ac99 100644
 --- a/src/modules/PositionModule.cpp
@@ -5667,21 +5867,22 @@ index 0000000000000000000000000000000000000000..17343e8dcab8b9904536d03fa76e0056
 +
 +#endif
 diff --git a/src/input/TLoraPagerKeyboard.cpp b/src/input/TLoraPagerKeyboard.cpp
-index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..13faa6356f981035604635507f09f17d5e54420e 100644
+index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..d297ca6c66bef36ed152959e4cff02126acdf607 100644
 --- a/src/input/TLoraPagerKeyboard.cpp
 +++ b/src/input/TLoraPagerKeyboard.cpp
-@@ -2,6 +2,10 @@
+@@ -2,6 +2,11 @@
  
  #include "TLoraPagerKeyboard.h"
  #include "main.h"
 +#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyReminder.h"
 +#include "graphics/PagerFamilyUI.h"
 +#include "input/InputBroker.h"
 +#endif
  
  #ifndef LEDC_BACKLIGHT_CHANNEL
  #define LEDC_BACKLIGHT_CHANNEL 4
-@@ -27,6 +31,11 @@ constexpr uint8_t modifierRightShiftKey = 29 - 1; // keynum -1
+@@ -27,6 +32,11 @@ constexpr uint8_t modifierRightShiftKey = 29 - 1; // keynum -1
  constexpr uint8_t modifierRightShift = 0b0001;
  constexpr uint8_t modifierSymKey = 21 - 1;
  constexpr uint8_t modifierSym = 0b0010;
@@ -5693,18 +5894,19 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..13faa6356f981035604635507f09f17d
  
  // Num chars per key, Modulus for rotating through characters
  static uint8_t TLoraPagerTapMod[_TCA8418_NUM_KEYS] = {3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-@@ -79,6 +88,10 @@ TLoraPagerKeyboard::TLoraPagerKeyboard()
+@@ -79,6 +89,11 @@ TLoraPagerKeyboard::TLoraPagerKeyboard()
  
  void TLoraPagerKeyboard::reset(void)
  {
 +#ifdef PAGER_FAMILY_UI
++    keysDown = 0;
 +    spaceHoldScope = 0;
 +    spaceHoldReady = false;
 +#endif
      TCA8418KeyboardBase::reset();
      pinMode(KB_BL_PIN, OUTPUT);
      digitalWrite(KB_BL_PIN, LOW);
-@@ -88,15 +101,72 @@ void TLoraPagerKeyboard::reset(void)
+@@ -88,15 +103,77 @@ void TLoraPagerKeyboard::reset(void)
  // handle multi-key presses (shift and alt)
  void TLoraPagerKeyboard::trigger()
  {
@@ -5744,9 +5946,13 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..13faa6356f981035604635507f09f17d
 +#ifdef PAGER_FAMILY_UI
 +        if (key == 0 || key > _TCA8418_NUM_KEYS)
 +            continue;
++        const uint32_t keyMask = uint32_t{1} << (key - 1);
 +#endif
          if (k & 0x80) {
 +#ifdef PAGER_FAMILY_UI
++            if (!(keysDown & keyMask) && !fifoMayHaveOverflowed)
++                graphics::PagerFamilyReminder::onLocalInput();
++            keysDown |= keyMask;
 +            if (spaceHoldScope && key == spaceKey)
 +                continue;
 +            spaceHoldScope = !fifoMayHaveOverflowed && key == spaceKey && state == Idle
@@ -5761,6 +5967,7 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..13faa6356f981035604635507f09f17d
 +#endif
          } else {
 +#ifdef PAGER_FAMILY_UI
++            keysDown &= ~keyMask;
 +            if (spaceHoldScope) {
 +                const bool sameCompose = spaceHoldScope == graphics::PagerFamilyUI::emojiComposeScope();
 +                spaceHoldScope = 0;
@@ -5779,7 +5986,7 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..13faa6356f981035604635507f09f17d
              released();
              state = Idle;
          }
-@@ -228,4 +298,4 @@ bool TLoraPagerKeyboard::isModifierKey(uint8_t key)
+@@ -228,4 +305,4 @@ bool TLoraPagerKeyboard::isModifierKey(uint8_t key)
      return (key == modifierRightShiftKey || key == modifierSymKey);
  }
  
@@ -5787,7 +5994,7 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..13faa6356f981035604635507f09f17d
 \ No newline at end of file
 +#endif
 diff --git a/src/input/TLoraPagerKeyboard.h b/src/input/TLoraPagerKeyboard.h
-index 06a4c7b63824570439d33f6b76166444ed4273b4..c48830248cec95d0f204457047a2edd20307bc7f 100644
+index 06a4c7b63824570439d33f6b76166444ed4273b4..92e7a42d129f7f2e52586d6efd34703d5bc3fba7 100644
 --- a/src/input/TLoraPagerKeyboard.h
 +++ b/src/input/TLoraPagerKeyboard.h
 @@ -4,7 +4,7 @@ class TLoraPagerKeyboard : public TCA8418KeyboardBase
@@ -5799,11 +6006,12 @@ index 06a4c7b63824570439d33f6b76166444ed4273b4..c48830248cec95d0f204457047a2edd2
      void trigger(void) override;
      void setBacklight(bool on) override;
      virtual ~TLoraPagerKeyboard() {}
-@@ -19,6 +19,10 @@ class TLoraPagerKeyboard : public TCA8418KeyboardBase
+@@ -19,6 +19,11 @@ class TLoraPagerKeyboard : public TCA8418KeyboardBase
      void toggleBacklight(bool off = false);
  
    private:
 +#ifdef PAGER_FAMILY_UI
++    uint32_t keysDown = 0;
 +    uint32_t spaceHoldScope = 0;
 +    bool spaceHoldReady = false;
 +#endif
@@ -6456,3 +6664,278 @@ index d97f864c3e8e9d2fdf53def9d82084c1fe5a240c..29c0c721e505e52eff60e21372d32ec6
  #define I2C_SDA SDA
  #define I2C_SCL SCL
  
+diff --git a/src/graphics/PagerFamilyReminder.cpp b/src/graphics/PagerFamilyReminder.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..c2b954cdbd6b20aec1d0aa168d4fd0a29fd2cfb6
+--- /dev/null
++++ b/src/graphics/PagerFamilyReminder.cpp
+@@ -0,0 +1,86 @@
++#include "configuration.h"
++
++#ifdef PAGER_FAMILY_UI
++
++#include "graphics/PagerFamilyReminder.h"
++#include <algorithm>
++#include <atomic>
++
++namespace graphics::PagerFamilyReminder
++{
++namespace
++{
++
++std::atomic<uint32_t> localInputs{0};
++
++}
++
++void onLocalInput()
++{
++    localInputs.fetch_add(1, std::memory_order_relaxed);
++}
++
++uint32_t inputGeneration()
++{
++    return localInputs.load(std::memory_order_relaxed);
++}
++
++void Episode::refresh(Context context)
++{
++    if (context.channelGeneration != channelGeneration) {
++        channelGeneration = context.channelGeneration;
++        phase = Phase::Idle;
++        recent = {};
++        nextRecent = 0;
++    }
++    if (!context.enabled || context.localInputGeneration != localInputGeneration)
++        phase = Phase::Idle;
++    localInputGeneration = context.localInputGeneration;
++}
++
++bool Episode::accept(uint32_t now, Context context, uint32_t sender, uint32_t packetId, bool visibleBeforeArrival)
++{
++    refresh(context);
++    const Message message{sender, packetId};
++    if (!channelGeneration || !sender || std::find(recent.begin(), recent.end(), message) != recent.end())
++        return false;
++
++    recent[nextRecent] = message;
++    nextRecent = (nextRecent + 1) % recent.size();
++    if (!context.enabled)
++        return false;
++
++    if (phase == Phase::Idle) {
++        phase = Phase::Pending;
++        firstArrival = now;
++        hasHiddenMessage = false;
++    }
++    latest = message;
++    hasHiddenMessage = hasHiddenMessage || !visibleBeforeArrival;
++    return true;
++}
++
++void Episode::painted(uint32_t sender, uint32_t packetId)
++{
++    // A background wake may paint a previously hidden message.
++    if (!hasHiddenMessage && latest == Message{sender, packetId})
++        phase = Phase::Idle;
++}
++
++Check Episode::check(uint32_t now, Context context)
++{
++    refresh(context);
++    if (phase != Phase::Pending)
++        return {};
++
++    const uint32_t elapsed = now - firstArrival;
++    if (elapsed < REPEAT_DELAY_MS)
++        return {static_cast<int32_t>(REPEAT_DELAY_MS - elapsed), false};
++
++    phase = Phase::Repeated;
++    return {INT32_MAX, true};
++}
++
++} // namespace graphics::PagerFamilyReminder
++
++#endif
+diff --git a/src/graphics/PagerFamilyReminder.h b/src/graphics/PagerFamilyReminder.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c190e99a97ae388f548e14a4002cebb1b2a4e8ce
+--- /dev/null
++++ b/src/graphics/PagerFamilyReminder.h
+@@ -0,0 +1,60 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++#include <array>
++#include <cstdint>
++
++struct _meshtastic_MeshPacket;
++
++namespace graphics::PagerFamilyReminder
++{
++
++void onLocalInput();
++uint32_t inputGeneration();
++void onAcceptedMessage(const _meshtastic_MeshPacket &packet, bool visibleBeforeArrival);
++void onMessagePainted(uint32_t sender, uint32_t packetId);
++void onSettingsChanged();
++
++struct Context {
++    uint32_t channelGeneration;
++    uint32_t localInputGeneration;
++    bool enabled;
++};
++
++struct Check {
++    int32_t waitMs = INT32_MAX;
++    bool repeat = false;
++};
++
++class Episode
++{
++  public:
++    bool accept(uint32_t now, Context context, uint32_t sender, uint32_t packetId, bool visibleBeforeArrival);
++    void painted(uint32_t sender, uint32_t packetId);
++    void refresh(Context context);
++    Check check(uint32_t now, Context context);
++    bool pending() const { return phase == Phase::Pending; }
++
++  private:
++    struct Message {
++        uint32_t sender = 0;
++        uint32_t packetId = 0;
++
++        bool operator==(const Message &other) const { return sender == other.sender && packetId == other.packetId; }
++    };
++    enum class Phase { Idle, Pending, Repeated };
++    static constexpr uint32_t REPEAT_DELAY_MS = 120000;
++    uint32_t channelGeneration = 0;
++    uint32_t localInputGeneration = 0;
++    uint32_t firstArrival = 0;
++    Phase phase = Phase::Idle;
++    bool hasHiddenMessage = false;
++    Message latest;
++    std::array<Message, 24> recent{};
++    std::size_t nextRecent = 0;
++};
++
++} // namespace graphics::PagerFamilyReminder
++
++#endif
+diff --git a/src/graphics/Screen.h b/src/graphics/Screen.h
+index 401cba59ef71455a2f9e6981e49b6da32c25b454..5bf1b02164614f8f80a5843b1a5e4ade604672d3 100644
+--- a/src/graphics/Screen.h
++++ b/src/graphics/Screen.h
+@@ -251,6 +251,9 @@ class Screen : public concurrency::OSThread
+ 
+     bool isOverlayBannerShowing();
+ 
++#ifdef PAGER_FAMILY_UI
++    bool isFamilyFrameActive() const;
++#endif
+     bool isScreenOn() { return screenOn; }
+ 
+     // Stores the last 4 of our hardware ID, to make finding the device for pairing easier
+diff --git a/src/graphics/draw/MenuHandler.cpp b/src/graphics/draw/MenuHandler.cpp
+index 812d4576e07d005da7ba504dc7b152118e83e171..c127c7b6a015095a1a96476206bfe5a240d5653c 100644
+--- a/src/graphics/draw/MenuHandler.cpp
++++ b/src/graphics/draw/MenuHandler.cpp
+@@ -9,6 +9,9 @@
+ #include "MessageStore.h"
+ #include "NodeDB.h"
+ #include "buzz.h"
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyReminder.h"
++#endif
+ #include "graphics/Screen.h"
+ #include "graphics/SharedUIDisplay.h"
+ #include "graphics/draw/MessageRenderer.h"
+@@ -585,6 +588,9 @@ void menuHandler::messageResponseMenu()
+             auto &chan = channels.getByIndex(chIndex);
+             if (chan.settings.has_module_settings) {
+                 chan.settings.module_settings.is_muted = !chan.settings.module_settings.is_muted;
++#ifdef PAGER_FAMILY_UI
++                graphics::PagerFamilyReminder::onSettingsChanged();
++#endif
+                 nodeDB->saveToDisk();
+             }
+ 
+@@ -2814,4 +2820,4 @@ void menuHandler::saveUIConfig()
+ 
+ } // namespace graphics
+ 
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/src/input/RotaryEncoderImpl.cpp b/src/input/RotaryEncoderImpl.cpp
+index dcdbf0d36ba48cccd22ea89fccc3c3836bcba342..7e45405eded71e1207b18ae42f3e0c331b6240f5 100644
+--- a/src/input/RotaryEncoderImpl.cpp
++++ b/src/input/RotaryEncoderImpl.cpp
+@@ -3,6 +3,10 @@
+ #include "RotaryEncoderImpl.h"
+ #include "InputBroker.h"
+ #include "RotaryEncoder.h"
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyReminder.h"
++#include "mesh/Throttle.h"
++#endif
+ #ifdef ARCH_ESP32
+ #include "sleep.h"
+ #endif
+@@ -65,7 +69,18 @@ void RotaryEncoderImpl::pollOnce()
+     InputEvent e{ORIGIN_NAME, INPUT_BROKER_NONE, 0, 0, 0};
+ 
+     static uint32_t lastPressed = millis();
+-    if (rotary->readButton() == RotaryEncoder::ButtonState::BUTTON_PRESSED) {
++    const bool buttonDown = rotary->readButton() == RotaryEncoder::ButtonState::BUTTON_PRESSED;
++#ifdef PAGER_FAMILY_UI
++    constexpr uint32_t reminderButtonDebounceMs = 50;
++    if (buttonDown && !reminderButtonDown &&
++        (!reminderButtonSeen || !Throttle::isWithinTimespanMs(lastReminderButtonDownMs, reminderButtonDebounceMs))) {
++        reminderButtonSeen = true;
++        lastReminderButtonDownMs = millis();
++        graphics::PagerFamilyReminder::onLocalInput();
++    }
++    reminderButtonDown = buttonDown;
++#endif
++    if (buttonDown) {
+         if (lastPressed + 200 < millis()) {
+             LOG_DEBUG("Rotary event Press");
+             lastPressed = millis();
+@@ -74,7 +89,12 @@ void RotaryEncoderImpl::pollOnce()
+         }
+     }
+ 
+-    switch (rotary->process()) {
++    const auto direction = rotary->process();
++#ifdef PAGER_FAMILY_UI
++    if (direction == RotaryEncoder::DIRECTION_CW || direction == RotaryEncoder::DIRECTION_CCW)
++        graphics::PagerFamilyReminder::onLocalInput();
++#endif
++    switch (direction) {
+     case RotaryEncoder::DIRECTION_CW:
+         LOG_DEBUG("Rotary event CW");
+         e.inputEvent = this->eventCw;
+@@ -136,4 +156,4 @@ int RotaryEncoderImpl::afterLightSleep(esp_sleep_wakeup_cause_t cause)
+ 
+ RotaryEncoderImpl *RotaryEncoderImpl::interruptInstance;
+ 
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/src/input/RotaryEncoderImpl.h b/src/input/RotaryEncoderImpl.h
+index 58b4e3450d4a04edf1fe1d49d02c55152c9b17ec..01cdc8a60c19a1a8f7f70e631e40cdd112c73907 100644
+--- a/src/input/RotaryEncoderImpl.h
++++ b/src/input/RotaryEncoderImpl.h
+@@ -32,6 +32,11 @@ class RotaryEncoderImpl final : public InputPollable
+     std::unique_ptr<RotaryEncoder> rotary;
+ 
+   private:
++#ifdef PAGER_FAMILY_UI
++    uint32_t lastReminderButtonDownMs = 0;
++    bool reminderButtonDown = false;
++    bool reminderButtonSeen = false;
++#endif
+ #ifdef ARCH_ESP32
+     bool isFirstInit;
+ #endif

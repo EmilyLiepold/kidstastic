@@ -1,6 +1,9 @@
 #include "configuration.h"
 #include "detect/ScanI2C.h"
 #include "graphics/PagerFamilyUI.h"
+#ifdef PAGER_FAMILY_UI
+#include "graphics/PagerFamilyReminder.h"
+#endif
 #include "input/kbI2cBase.h"
 #include <cassert>
 #include <cstring>
@@ -20,6 +23,10 @@ uint32_t backlight = 0;
 uint32_t millis() { return nowMs; }
 void ledcWrite(uint8_t, uint32_t brightness) { backlight = brightness; }
 uint32_t graphics::PagerFamilyUI::emojiComposeScope() { return composeScope; }
+#ifdef PAGER_FAMILY_UI
+unsigned localInputSignals = 0;
+void graphics::PagerFamilyReminder::onLocalInput() { ++localInputSignals; }
+#endif
 
 ScanI2C::DeviceAddress::DeviceAddress(I2CPort port, uint8_t address) : port(port), address(address) {}
 BBQ10Keyboard::BBQ10Keyboard() = default;
@@ -186,6 +193,32 @@ void checkHoldAtPollBoundary(Events &events)
     events.expect(INPUT_BROKER_ANYKEY, INPUT_BROKER_MSG_EMOTE_LIST);
 }
 
+void checkReminderInput(Events &events)
+{
+    const unsigned before = localInputSignals;
+    poll(8500, {down(a)});
+    assert(localInputSignals == before + 1 && events.received.empty());
+    poll(8530, {down(a)});
+    poll(8550, {a});
+    events.expect(INPUT_BROKER_ANYKEY, 'a');
+    poll(8580, {a, 97, down(97)});
+    assert(localInputSignals == before + 1 && events.received.empty());
+
+    const InputEvent injected{"cardKB", INPUT_BROKER_ANYKEY, 'a', 0, 0};
+    keyboard.notifyObservers(&injected);
+    events.expect(INPUT_BROKER_ANYKEY, 'a');
+    assert(localInputSignals == before + 1);
+
+    poll(8630, {down(a), a, down(space), space});
+    assert(localInputSignals == before + 3 && events.received.size() == 2);
+    assert(events.received[0].kbchar == 'a' && events.received[1].kbchar == ' ');
+    events.received.clear();
+
+    poll(8660, {down(a), a, 97, 97, 97, 97, 97, 97, 97, 97});
+    events.expect(INPUT_BROKER_ANYKEY, 'a');
+    assert(localInputSignals == before + 3);
+}
+
 void checkTimerWrap(Events &events)
 {
     poll(0x7fffff00, {down(a)});
@@ -210,6 +243,7 @@ int main()
     checkFamilyHold(events);
     checkInterruptedFifo(events);
     checkHoldAtPollBoundary(events);
+    checkReminderInput(events);
     checkTimerWrap(events);
     std::cout << "Pager raw Space hold, compose scope, rollover, FIFO, and keyboard broker replay passed\n";
 #else
