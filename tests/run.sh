@@ -52,6 +52,9 @@ fi
 bash "$tests/emoji-catalog/run.sh" "$firmware"
 bash "$tests/emoji-keyboard/run.sh" "$firmware"
 bash "$tests/pager-refresh/run.sh" "$firmware"
+bash "$tests/pager-mono/run.sh" "$firmware"
+bash "$tests/pager-audio/run.sh" "$firmware"
+bash "$tests/node-db/run.sh" "$firmware"
 bash "$tests/reminder-input/run.sh" "$firmware"
 
 proto_flags=(-I "$source" -I "$source/mesh/generated" -I "$dependencies/Nanopb")

@@ -20,8 +20,14 @@ uint8_t kb_model = 0x84;
 uint32_t nowMs = 0;
 uint32_t composeScope = 0;
 uint32_t backlight = 0;
+int keyboardIntLevel = HIGH;
 
 uint32_t millis() { return nowMs; }
+int digitalRead(uint8_t pin)
+{
+    assert(pin == KB_INT);
+    return keyboardIntLevel;
+}
 void ledcWrite(uint8_t, uint32_t brightness) { backlight = brightness; }
 uint32_t graphics::PagerFamilyUI::emojiComposeScope() { return composeScope; }
 #ifdef PAGER_FAMILY_UI
@@ -60,11 +66,14 @@ class Events : public Observer<const InputEvent *>
     }
 
     std::vector<InputEvent> received;
+    std::vector<uint8_t> arriveOnNotify;
 
   private:
     int onNotify(const InputEvent *event) override
     {
         received.push_back(*event);
+        Wire.fifo.insert(Wire.fifo.end(), arriveOnNotify.begin(), arriveOnNotify.end());
+        arriveOnNotify.clear();
         return 0;
     }
 };
@@ -256,6 +265,62 @@ void checkTimerWrap(Events &events)
 }
 #endif
 
+void checkKeyboardBus(Events &events)
+{
+    composeScope = 1;
+#ifdef PAGER_FAMILY_UI
+    constexpr int32_t pollMs = 30;
+#else
+    constexpr int32_t pollMs = 300;
+#endif
+    const auto start = Wire.countReads;
+    const auto clears = Wire.irqClears;
+    for (unsigned i = 0; i < 100; ++i)
+        assert(poll(nowMs + pollMs) == pollMs);
+    const unsigned idleCountReads = Wire.countReads - start;
+    const unsigned idleClears = Wire.irqClears - clears;
+    assert(idleCountReads == 100 && idleClears == 0);
+
+    // A deasserted or disconnected interrupt must never hide real FIFO events.
+    const auto beforeBurst = Wire.countReads;
+    constexpr uint8_t q = 1;
+    poll(nowMs + pollMs, {down(a), a, down(space), space, down(q), q});
+    assert(events.received.size() == 3 && events.received[0].kbchar == 'a' && events.received[1].kbchar == ' ' &&
+           events.received[2].kbchar == 'q' && Wire.fifo.empty());
+    events.received.clear();
+    const unsigned burstCountReads = Wire.countReads - beforeBurst;
+    assert(burstCountReads == 2);
+
+    // A key arriving while a batch is being dispatched should be delivered in the same pass, in FIFO order.
+    events.arriveOnNotify = {down(space), space};
+    poll(nowMs + pollMs, {down(a), a, down(a), a});
+    assert(events.received.size() == 3 && events.received[0].kbchar == 'a' && events.received[1].kbchar == 'a' &&
+           events.received[2].kbchar == ' ');
+    events.received.clear();
+
+    keyboardIntLevel = LOW;
+    poll(nowMs + pollMs);
+    assert(Wire.irqClears == clears + 1 && events.received.empty());
+    keyboardIntLevel = HIGH;
+    poll(nowMs + pollMs, {down(q)});
+    Wire.failEventRead = true;
+    poll(nowMs + pollMs, {q});
+    assert(events.received.empty() && Wire.fifo.size() == 1);
+    poll(nowMs + pollMs);
+    events.expect(INPUT_BROKER_ANYKEY, 'q');
+
+    constexpr uint8_t shift = 29;
+    poll(nowMs + pollMs, {down(shift), shift});
+    poll(nowMs + 1500, {down(a), a});
+    events.expect(INPUT_BROKER_ANYKEY, 'A');
+    poll(nowMs + pollMs, {down(shift), shift});
+    poll(nowMs + 1501, {down(a), a});
+    events.expect(INPUT_BROKER_ANYKEY, 'a');
+
+    std::cout << "100 idle compose polls: " << idleCountReads << " count reads, " << idleClears
+              << " interrupt clears; three-key burst: " << burstCountReads << " count reads\n";
+}
+
 int main()
 {
     Events events;
@@ -278,4 +343,7 @@ int main()
     events.expect(INPUT_BROKER_ANYKEY, ' ');
     std::cout << "Stock Pager Space and Symbol+Space replay passed\n";
 #endif
+    checkKeyboardBus(events);
+    poll(nowMs + UINT32_C(0x80000001), {down(a), a});
+    events.expect(INPUT_BROKER_ANYKEY, 'a');
 }

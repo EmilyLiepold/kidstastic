@@ -1,4 +1,19 @@
-# Kidstastic
+# T-LoRa Pager system fork
+
+This local performance fork starts at Kidstastic `5548371` and Meshtastic `v2.7.26.54e0d8d`. It builds two ESP32-S3 targets. Choose `tlora-pager-family` for the Kidstastic interface and its private Family location controls. Choose `tlora-pager` for the standard Meshtastic interface and its stock channel and position settings. Both use the updated display, keyboard, rotary, ringtone, and node database paths.
+
+The browser updater below installs the public Kidstastic release. To reproduce the fork's Family package, follow **Build and validate**. To build the standard interface, activate the same virtual environment and run these commands from this repository:
+
+```sh
+git clone --branch v2.7.26.54e0d8d --depth 1 --recurse-submodules --shallow-submodules https://github.com/meshtastic/firmware.git upstream
+git -C upstream apply --index ../patches/tlora-pager-family.patch
+python -m platformio run -d upstream -e tlora-pager -t mtjson
+python scripts/package.py verify-images tlora-pager upstream/.pio/build/tlora-pager
+```
+
+The sanitizer suite exercises both keyboard modes, the stock display, ringing tones and node ordering. For a before/after display comparison, save the native frames with `PAGER_PREVIEW_DIR` when running the suite, then pass the two firmware checkouts and `stock-overlay.ppm` to `bash tests/pager-mono/bench.sh`. To time the node database on the same host, run `bash tests/node-db/run.sh BASELINE --bench-reference` and `bash tests/node-db/run.sh CANDIDATE --bench`.
+
+## Kidstastic setup
 
 A two-way neighborhood pager for families. This independent Meshtastic firmware overlay gives the **LilyGO T-LoRa Pager** one simple chat called **Family**. An adult can use a regular Meshtastic app paired to a second radio. They don't need another Pager.
 

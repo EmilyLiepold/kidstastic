@@ -31,6 +31,8 @@ std::array<void (*)(), 49> interruptHandlers{};
 std::vector<InputEvent> eventQueue;
 unsigned signalsAtQueue = 0;
 InputBroker broker;
+unsigned dispatchWakeups = 0;
+bool queueAvailable = true;
 } // namespace
 
 InputBroker *inputBroker = &broker;
@@ -51,11 +53,33 @@ int InputBroker::handleInputEvent(const InputEvent *)
     return 0;
 }
 void InputBroker::requestPollSoon(InputPollable *) { ++polls; }
-void InputBroker::queueInputEvent(const InputEvent *event)
+
+constexpr int pdTRUE = 1;
+constexpr uint32_t portMAX_DELAY = UINT32_MAX;
+int xPortInIsrContext() { return 0; } // RotaryEncoderImpl::pollOnce runs in the input worker.
+int xQueueSendFromISR(QueueHandle_t, const InputEvent *, void *) { std::abort(); }
+int xQueueSend(QueueHandle_t, const InputEvent *event, uint32_t timeout)
 {
+    assert(timeout == portMAX_DELAY);
+    if (!queueAvailable)
+        return 0;
     eventQueue.push_back(*event);
     signalsAtQueue = signals;
+    return pdTRUE;
 }
+
+namespace concurrency
+{
+struct {
+    void interrupt()
+    {
+        // The event must be available to the main loop by the time it wakes.
+        assert(dispatchWakeups < eventQueue.size());
+        ++dispatchWakeups;
+    }
+} mainDelay;
+}
+#include "queue-event.inc"
 
 void sample(RotaryEncoderImpl &wheel, uint32_t at)
 {
@@ -90,12 +114,8 @@ int main()
 {
     RotaryEncoderImpl wheel;
     assert(wheel.init() && interruptHandlers[wheelPress]);
-    interruptHandlers[wheelPress]();
-    assert(polls == 1 && signals == 0);
-    sample(wheel, 0);
-    assert(signals == 0 && eventQueue.empty());
-
     buttonEdge(0, 995);
+    assert(polls == 1 && signals == 0 && eventQueue.empty());
 #ifdef PAGER_FAMILY_UI
     const auto pressedBeforePaint = PagerSelectPress::latest();
     assert(pressedBeforePaint != 0 && eventQueue.empty());
@@ -145,11 +165,27 @@ int main()
     buttonEdge(0, UINT32_MAX - 30);
     sample(wheel, UINT32_MAX - 30);
     assert(signals == 5 * localSignal);
+    const size_t beforeWrap = eventQueue.size();
+    sample(wheel, UINT32_MAX - 20); // Still down, 10 ms after the last accepted press.
+    assert(eventQueue.size() == beforeWrap);
     buttonEdge(1, UINT32_MAX - 10);
     sample(wheel, UINT32_MAX - 10);
     buttonEdge(0, 10);
     sample(wheel, 10);
     assert(signals == 5 * localSignal);
+    sample(wheel, 169); // 200 ms since UINT32_MAX - 30.
+    assert(eventQueue.size() == beforeWrap);
+    sample(wheel, 170);
+#ifdef PAGER_FAMILY_UI
+    assert(eventQueue.size() == beforeWrap); // Select needs a new physical edge.
+#else
+    assert(eventQueue.size() == beforeWrap + 1 && eventQueue.back().inputEvent == INPUT_BROKER_SELECT);
+#endif
 
+    assert(dispatchWakeups == eventQueue.size());
+    std::cout << eventQueue.size() << " queued events; " << dispatchWakeups << " main-loop wake signals\n";
+    queueAvailable = false;
+    broker.queueInputEvent(&external);
+    assert(dispatchWakeups == eventQueue.size());
     std::cout << "Pager hardware wheel edges, deferred dispatch, and synthetic input checks passed\n";
 }

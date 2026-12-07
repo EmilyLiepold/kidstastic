@@ -76,9 +76,9 @@ struct Speaker {
     std::string_view tone;
     unsigned starts = 0;
 
-    void beginRttl(const void *data, uint32_t length)
+    void beginRttl(const char *data)
     {
-        tone = {static_cast<const char *>(data), length};
+        tone = data;
         ++starts;
     }
 };

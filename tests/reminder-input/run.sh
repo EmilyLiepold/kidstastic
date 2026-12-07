@@ -23,12 +23,14 @@ if [[ "${SANITIZE:-0}" == 1 ]]; then
     flags+=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
 fi
 
+# Compile the production queue producer against a deterministic FreeRTOS queue and main-loop semaphore.
+sed -n '/^void InputBroker::queueInputEvent(/,/^}/p' "$source/input/InputBroker.cpp" > "$scratch/queue-event.inc"
 for variant in family stock; do
     variant_flags=()
     if [[ "$variant" == family ]]; then
         variant_flags+=(-DPAGER_FAMILY_UI=1)
     fi
-    "${CXX:-clang++}" "${flags[@]}" "${variant_flags[@]}" -I "$tests/include" -I "$source" -I "$rotary" \
+    "${CXX:-clang++}" "${flags[@]}" "${variant_flags[@]}" -I "$tests/include" -I "$source" -I "$rotary" -I "$scratch" \
         "$source/input/RotaryEncoderImpl.cpp" "$source/mesh/Throttle.cpp" "$rotary/RotaryEncoder.cpp" \
         "$tests/check.cpp" -o "$scratch/wheel-$variant"
     "$scratch/wheel-$variant"

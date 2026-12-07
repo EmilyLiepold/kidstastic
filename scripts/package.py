@@ -108,17 +108,17 @@ def read_partitions(factory, manifest):
     return entries
 
 
-def artifact_names(version):
+def artifact_names(version, target=TARGET):
     require(VERSION.fullmatch(version), f"Unexpected upstream firmware version {version!r}")
-    basename = f"firmware-{TARGET}-{version}"
-    return f"{basename}.bin", f"{basename}.factory.bin", f"littlefs-{TARGET}-{version}.bin", f"{basename}.mt.json"
+    basename = f"firmware-{target}-{version}"
+    return f"{basename}.bin", f"{basename}.factory.bin", f"littlefs-{target}-{version}.bin", f"{basename}.mt.json"
 
 
-def validate_firmware(directory, manifest):
+def validate_firmware(directory, manifest, target=TARGET):
     require((manifest["platformioTarget"], manifest["mcu"], manifest["hwModel"], manifest["hwModelSlug"])
-            == (TARGET, "esp32s3", 103, "T_LORA_PAGER"), "Manifest targets a different board")
+            == (target, "esp32s3", 103, "T_LORA_PAGER"), "Manifest targets a different board")
     require(manifest["repo"].lower() == "meshtastic/firmware", "Manifest names a different upstream repository")
-    app_name, factory_name, filesystem_name, _ = artifact_names(manifest["version"])
+    app_name, factory_name, filesystem_name, _ = artifact_names(manifest["version"], target)
     artifact_records = {file["name"]: file for file in manifest["files"]}
     require(len(artifact_records) == len(manifest["files"]), "Manifest contains duplicate file names")
     for name in (app_name, factory_name, filesystem_name):
@@ -129,7 +129,7 @@ def validate_firmware(directory, manifest):
     app = (directory / app_name).read_bytes()
     factory = (directory / factory_name).read_bytes()
     require(esp_image_end(app, app_name) == len(app), "Application contains trailing or incomplete image data")
-    require(TARGET.encode() + b"\0" in app and manifest["version"].encode() + b"\0" in app,
+    require(target.encode() + b"\0" in app and manifest["version"].encode() + b"\0" in app,
             "Application is missing the expected build target or version")
     require(PARTITION_TABLE + PARTITION_TABLE_SIZE < len(factory) <= FLASH_SIZE, "Factory image is incomplete or too large")
     require(esp_image_end(factory, "Factory bootloader") <= PARTITION_TABLE, "Bootloader overlaps the partition table")
@@ -238,14 +238,19 @@ def verify(directory):
     print(f"Verified {tag} for LilyGO T-LoRa Pager, upstream {commit}")
 
 
+def verify_images(build_dir, target):
+    candidates = list(build_dir.glob(f"firmware-{target}-*.mt.json"))
+    require(len(candidates) == 1, f"Expected one {target} build manifest in {build_dir}")
+    manifest = json.loads(candidates[0].read_text())
+    names = artifact_names(manifest["version"], target)
+    require(candidates[0].name == names[-1], "Build manifest filename differs from its version")
+    validate_firmware(build_dir, manifest, target)
+    return manifest, names
+
+
 def pack(tag, checkout, build_dir, output):
     provenance = source_provenance(checkout, tag)
-    candidates = list(build_dir.glob(f"firmware-{TARGET}-*.mt.json"))
-    require(len(candidates) == 1, f"Expected one {TARGET} build manifest in {build_dir}")
-    manifest = json.loads(candidates[0].read_text())
-    names = artifact_names(manifest["version"])
-    require(candidates[0].name == names[-1], "Build manifest filename differs from its version")
-    validate_firmware(build_dir, manifest)
+    manifest, names = verify_images(build_dir, TARGET)
     provenance.update(firmware_version=manifest["version"], platformio_target=TARGET, build_epoch=manifest["build_epoch"])
     source_name = f"family-pager-{tag}-source.tar.gz"
     require(not output.exists() or (output.is_dir() and not any(output.iterdir())), "Output directory must be empty")
@@ -274,10 +279,16 @@ def main():
     pack_args.add_argument("output", type=Path)
     verify_args = commands.add_parser("verify")
     verify_args.add_argument("output", type=Path)
+    images_args = commands.add_parser("verify-images", help="Check a local Pager target's app, factory image and filesystem")
+    images_args.add_argument("target", choices=(TARGET, "tlora-pager"))
+    images_args.add_argument("build_dir", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "pack":
             pack(args.tag, args.checkout.resolve(), args.build_dir.resolve(), args.output.resolve())
+        elif args.command == "verify-images":
+            verify_images(args.build_dir.resolve(), args.target)
+            print(f"Verified images for {args.target}")
         else:
             verify(args.output.resolve())
     except (OSError, KeyError, ValueError, TypeError, subprocess.CalledProcessError, tarfile.TarError, struct.error) as error:
