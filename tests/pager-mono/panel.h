@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../pager-panel/dma-bus.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -10,7 +11,7 @@ constexpr int W = 480, H = 222, pages = (H + 7) / 8;
 constexpr uint16_t ink = 0x93ad, paper = 0;
 using Frame = std::array<uint8_t, W * pages>;
 
-struct Panel {
+struct Panel : PagerTestBus<Panel> {
     std::vector<uint16_t> pixels = std::vector<uint16_t>(W * H, 0x4136);
     int cx = 0, cy = 0, cw = W, ch = H;
     int wx = 0, wy = 0, ww = 0, wh = 0, pos = 0;
@@ -40,15 +41,18 @@ struct Panel {
         pos = 0;
         ++windows;
     }
-    void writePixels(const uint16_t *data, int n, bool swap)
+    void acceptWords(const uint16_t *data, int n)
     {
-        assert(writing && !swap && pos + n <= ww * wh && pos % ww == 0 && n == ww);
-        std::copy_n(data, n, pixels.begin() + (wy + pos / ww) * W + wx);
-        pos += n;
+        assert(writing && pos + n <= ww * wh && pos % ww == 0 && n % ww == 0);
+        for (int i = 0; i < n; i += ww) {
+            std::copy_n(data + i, ww, pixels.begin() + (wy + pos / ww) * W + wx);
+            pos += ww;
+        }
         words += n;
     }
     void endWrite()
     {
+        finishTransfer();
         assert(writing && pos == ww * wh);
         writing = false;
     }

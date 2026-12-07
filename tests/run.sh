@@ -53,8 +53,11 @@ bash "$tests/emoji-catalog/run.sh" "$firmware"
 bash "$tests/emoji-keyboard/run.sh" "$firmware"
 bash "$tests/pager-refresh/run.sh" "$firmware"
 bash "$tests/pager-mono/run.sh" "$firmware"
+bash "$tests/pager-panel/run.sh" "$firmware"
+bash "$tests/pager-panel/st7796.sh" "$firmware"
 bash "$tests/pager-audio/run.sh" "$firmware"
 bash "$tests/node-db/run.sh" "$firmware"
+bash "$tests/message-store/run.sh" "$firmware"
 bash "$tests/reminder-input/run.sh" "$firmware"
 
 proto_flags=(-I "$source" -I "$source/mesh/generated" -I "$dependencies/Nanopb")
@@ -89,6 +92,7 @@ bash "$tests/position-isolation/run.sh" "$firmware"
 ./alerts
 
 python3 "$tests/reminder/extract.py" "$source/modules/ExternalNotificationModule.cpp" > reminder-methods.inc
+python3 "$tests/reminder/extract-sleep.py" "$source" > reminder-sleep.inc
 "$cxx" "${flags[@]}" -I "$scratch" -I "$tests/alerts/include" -I "$source" \
     "$source/graphics/PagerFamilyReminder.cpp" "$tests/reminder/check.cpp" -o reminder
 ./reminder
@@ -104,7 +108,7 @@ python3 "$tests/radio-result/extract.py" "$firmware" > radio-methods.inc
 notification_source="$source/modules/ExternalNotificationModule.cpp"
 tone="$(sed -n 's/.*familyRingtone\[\] = "\([^"]*\)";/\1/p' "$notification_source")"
 test -n "$tone"
-sed -n '/^void ExternalNotificationModule::playFamilyAlert()$/,/^}$/p' "$notification_source" > family-alert-output.inc
+sed -n '/^void ExternalNotificationModule::playFamilyAlert(.*)$/,/^}$/p' "$notification_source" > family-alert-output.inc
 test -s family-alert-output.inc
 "$cxx" "${flags[@]}" -I "$scratch" -I "$tests/alerts/include" -I "$audio" "-DFAMILY_TONE=\"$tone\"" \
     "$audio/AudioGeneratorRTTTL.cpp" "$tests/alerts/check-tone.cpp" -o tone

@@ -1,15 +1,18 @@
 #pragma once
 
 #include "graphics/PagerFamilyDisplayDiff.h"
+#include "../pager-panel/dma-bus.h"
 
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 // Model the LovyanGFX clip window, source stride and byte order used by TFTDisplay.
-struct TestPanel {
+struct TestPanel : PagerTestBus<TestPanel> {
     static constexpr int width = 480, height = 222;
     std::vector<uint16_t> pixels = std::vector<uint16_t>(width * height);
     std::array<int32_t, 4> clip{0, 0, width, height};
@@ -28,18 +31,25 @@ struct TestPanel {
         assert(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= width && y + h <= height);
         clip = {x, y, w, h};
     }
-    void pushImage(int x, int y, int w, int h, const uint16_t *image) {
-        assert(swap);
-        const int left = std::max(x, clip[0]);
-        const int right = std::min(x + w, clip[0] + clip[2]);
-        const int top = std::max(y, clip[1]);
-        const int bottom = std::min(y + h, clip[1] + clip[3]);
-        assert(right > left && bottom > top);
-        for (int row = top; row < bottom; ++row)
-            std::copy_n(image + (row - y) * w + left - x, right - left, pixels.data() + row * width + left);
-        bytes += (right - left) * (bottom - top) * sizeof(*image);
+    bool writing = false;
+    int writeX = 0, writeY = 0, writeWidth = 0, writeEnd = 0;
+    void startWrite() { assert(!writing); writing = true; }
+    void setAddrWindow(int x, int y, int w, int h) {
+        assert(writing && w > 0 && h > 0 && x >= clip[0] && x + w <= clip[0] + clip[2]);
+        assert(y >= clip[1] && y + h <= clip[1] + clip[3]);
+        writeX = x;
+        writeY = y;
+        writeEnd = y + h;
+        writeWidth = w;
         ++writes;
     }
+    void acceptWords(const uint16_t *words, int count) {
+        assert(writing && count % writeWidth == 0 && writeY + count / writeWidth <= writeEnd);
+        for (int i = 0; i < count; i += writeWidth)
+            std::copy_n(words + i, writeWidth, pixels.data() + writeY++ * width + writeX);
+        bytes += count * sizeof(*words);
+    }
+    void endWrite() { finishTransfer(); assert(writing && writeY == writeEnd); writing = false; }
 };
 
 struct DisplayReplay {
@@ -49,6 +59,19 @@ struct DisplayReplay {
     size_t frames = 0;
     bool force = true;
     void show(const std::vector<uint16_t> &frame) {
+        static FILE *trace = []() -> FILE * {
+            const char *path = std::getenv("PAGER_PANEL_TRACE");
+            if (!path)
+                return nullptr;
+            auto *out = std::fopen(path, "wb");
+            assert(out);
+            return out;
+        }();
+        if (trace) {
+            const uint8_t full = force || frames == 0;
+            assert(std::fwrite(&full, sizeof(full), 1, trace) == 1);
+            assert(std::fwrite(frame.data(), sizeof(uint16_t), frame.size(), trace) == frame.size());
+        }
         constexpr int w = TestPanel::width, h = TestPanel::height;
         int top = 0, end = h;
         if (!force) {
@@ -61,7 +84,8 @@ struct DisplayReplay {
         const size_t oldBytes = (end - top) * w * sizeof(uint16_t);
         const size_t before = panel.bytes;
         assert(graphics::PagerFamilyDisplay::present(panel, frame.data(), previous.data(), w, h, force));
-        assert(panel.pixels == frame && previous == frame && !panel.swap);
+        assert(panel.pixels == frame && !panel.swap);
+        previous = frame;
         assert(panel.bytes - before <= oldBytes);
         assert((panel.clip == std::array<int32_t, 4>{0, 0, w, h}));
         stripBytes += oldBytes;

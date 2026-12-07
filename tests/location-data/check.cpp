@@ -112,15 +112,16 @@ void checkUntimedReports()
     constexpr Position own{0, 0, UTC};
     constexpr Position first{0, 10000000, 0};
     constexpr Position latest{10000000, 0, 0};
-    assert(!cache.acceptUntimed(1, first, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(1, 41, first, NOW.monotonicMs));
     cache.setScope(1);
-    assert(!cache.acceptUntimed(0, first, NOW.monotonicMs));
-    assert(!cache.acceptUntimed(UINT32_MAX, first, NOW.monotonicMs));
-    assert(!cache.acceptUntimed(1, own, NOW.monotonicMs));
-    assert(!cache.acceptUntimed(1, {900000001, 0, 0}, NOW.monotonicMs));
-    assert(!cache.acceptUntimed(1, {0, -1800000001, 0}, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(0, 41, first, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(UINT32_MAX, 41, first, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(1, 0, first, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(1, 41, own, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(1, 41, {900000001, 0, 0}, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(1, 41, {0, -1800000001, 0}, NOW.monotonicMs));
 
-    assert(cache.acceptUntimed(1, first, NOW.monotonicMs));
+    assert(cache.acceptUntimed(1, 41, first, NOW.monotonicMs));
     const auto east = location::describe(find(cache, 1), &own, {UTC + 15, NOW.monotonicMs + 15000});
     assert(east.ageSeconds == location::UNKNOWN_AGE_SECONDS && east.stale && east.reportAgeSeconds == 15);
     assert(east.hasDistance && east.distanceMeters == 111195 && std::strcmp(east.direction, "E") == 0);
@@ -131,8 +132,8 @@ void checkUntimedReports()
 
     const Clock next{UTC + 20, NOW.monotonicMs + 20000};
     assert(cache.accept(1, {0, 10000000, UTC}, next));
-    assert(cache.acceptUntimed(1, latest, next.monotonicMs + 1000));
-    assert(!cache.acceptUntimed(1, first, next.monotonicMs));
+    assert(cache.acceptUntimed(1, 42, latest, next.monotonicMs + 1000));
+    assert(!cache.acceptUntimed(1, 43, first, next.monotonicMs));
     assert(!cache.accept(1, {0, 10000000, UTC}, next));
     assert(!cache.accept(1, {0, 10000000, UTC - 1}, next));
     const auto north = location::describe(find(cache, 1), &own, {UTC + 25, NOW.monotonicMs + 25000});
@@ -154,10 +155,10 @@ void checkEvictedUntimedWatermark()
     Cache cache;
     cache.setScope(1);
     assert(cache.accept(1, {0, 0, UTC - 50}, NOW));
-    assert(cache.acceptUntimed(1, {0, 0, 0}, NOW.monotonicMs + 1000));
+    assert(cache.acceptUntimed(1, 41, {0, 0, 0}, NOW.monotonicMs + 1000));
     for (uint32_t sender = 2; sender <= location::MAX_LOCATIONS; ++sender)
         assert(cache.accept(sender, {0, 0, UTC - 50 + sender}, NOW));
-    assert(!cache.acceptUntimed(90, {0, 0, 0}, NOW.monotonicMs));
+    assert(!cache.acceptUntimed(90, 41, {0, 0, 0}, NOW.monotonicMs));
     assert(cache.accept(90, {0, 0, UTC}, NOW));
     assert(!has(cache, 1) && has(cache, 90));
     assert(!cache.accept(1, {0, 0, UTC - 50}, NOW));

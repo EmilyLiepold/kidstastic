@@ -56,6 +56,28 @@ int main()
     draw();
     assert(!refresh && panel.windows == 1 && panel.words == W * H);
 
+    // Direct expansion into DMA and its fallback must agree for odd, clipped,
+    // striped rows down to the bottom-right corner, with either slot failing.
+    panel.cx = W - 79;
+    panel.cy = H - 23;
+    panel.cw = 79;
+    panel.ch = 23;
+    for (int request : {1, 2, 3, 0}) {
+        for (size_t i = 0; i < frame.size(); ++i)
+            frame[i] = static_cast<uint8_t>(31 * i + request);
+        const int waits = panel.waits;
+        panel.rejectSlots = request == 0;
+        panel.failRequest = panel.requests + request;
+        draw();
+        assert(panel.waits == waits + 1 && !panel.pending);
+    }
+    panel.failRequest = -1;
+    panel.rejectSlots = false;
+    panel.cx = panel.cy = 0;
+    panel.cw = W;
+    panel.ch = H;
+    draw();
+
     std::mt19937 rng(819);
     for (int i = 0; i < 240; ++i) {
         if (i % 13 == 2) {

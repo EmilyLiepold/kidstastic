@@ -2,15 +2,21 @@
 #include "detect/ScanI2C.h"
 #include "graphics/PagerFamilyUI.h"
 #ifdef PAGER_FAMILY_UI
+#include "graphics/PagerFamilyAlerts.h"
 #include "graphics/PagerFamilyReminder.h"
 #include "input/PagerSelectPress.h"
 #endif
 #include "input/kbI2cBase.h"
+#ifndef PAGER_FAMILY_UI
+#include "input/TLoraPagerKeyboard.h"
+#endif
+#include "main.h"
 #include <cassert>
 #include <cstring>
 #include <initializer_list>
 #include <iostream>
 #include <vector>
+#include <ThreadController.h>
 
 TwoWire Wire;
 TwoWire Wire1;
@@ -21,19 +27,73 @@ uint32_t nowMs = 0;
 uint32_t composeScope = 0;
 uint32_t backlight = 0;
 int keyboardIntLevel = HIGH;
+void (*keyIsr)(void *) = nullptr;
+void *keyIsrContext = nullptr;
+bool keyWakeLevel = false;
+bool dropAwakeEdge = false;
+uint8_t keyAtAttachment = 0;
+void attachInterruptArg(uint8_t pin, void (*handler)(void *), void *context, int mode)
+{
+    assert(pin == KB_INT && mode == FALLING && !keyWakeLevel && !keyIsr);
+    keyIsr = handler;
+    keyIsrContext = context;
+    if (keyAtAttachment) {
+        // Worst-case timing: the physical event is already latched, so the new handler receives no falling edge.
+        Wire.fifo.push_back(keyAtAttachment);
+        Wire.keyLatched = true;
+        keyAtAttachment = 0;
+    }
+}
+void detachInterrupt(uint8_t pin)
+{
+    assert(pin == KB_INT && keyIsr);
+    keyIsr = nullptr;
+    keyIsrContext = nullptr;
+}
+void keyFallingEdge()
+{
+    if (keyIsr && !dropAwakeEdge)
+        keyIsr(keyIsrContext);
+}
+
+struct Display {
+    bool awake = true;
+    bool isScreenOn() const { return awake; }
+} display;
+Display *screen = &display;
+constexpr int EVENT_INPUT = 1;
+struct {
+    unsigned triggers = 0;
+    void trigger(int event) { assert(event == EVENT_INPUT); ++triggers; }
+} powerFSM;
+struct Notification {
+    bool active = false;
+    void (*onStop)() = nullptr;
+    bool nagging() const { return active; }
+    void stopNow()
+    {
+        active = false;
+        if (onStop)
+            onStop();
+    }
+} notification;
+Notification *externalNotificationModule = &notification;
+struct {
+    struct { bool enabled = true; } external_notification;
+} moduleConfig;
+InputBroker::InputBroker() = default;
+InputBroker broker;
+InputBroker *inputBroker = &broker;
+#include "broker.inc"
 
 uint32_t millis() { return nowMs; }
 int digitalRead(uint8_t pin)
 {
     assert(pin == KB_INT);
-    return keyboardIntLevel;
+    return (Wire.configRegister & 1) && Wire.keyLatched ? LOW : keyboardIntLevel;
 }
 void ledcWrite(uint8_t, uint32_t brightness) { backlight = brightness; }
 uint32_t graphics::PagerFamilyUI::emojiComposeScope() { return composeScope; }
-#ifdef PAGER_FAMILY_UI
-unsigned localInputSignals = 0;
-void graphics::PagerFamilyReminder::onLocalInput() { ++localInputSignals; }
-#endif
 
 ScanI2C::DeviceAddress::DeviceAddress(I2CPort port, uint8_t address) : port(port), address(address) {}
 BBQ10Keyboard::BBQ10Keyboard() = default;
@@ -187,6 +247,13 @@ void checkInterruptedFifo(Events &events)
 
     poll(6920, {down(space), space});
     events.expect(INPUT_BROKER_ANYKEY, ' ');
+
+    poll(6930, {down(space)});
+    poll(7530);
+    Wire.failCountRead = true;
+    poll(7560);
+    poll(7590, {space});
+    assert(events.received.empty()); // A failed sample cannot qualify a held gesture.
 }
 
 void checkHoldAtPollBoundary(Events &events)
@@ -205,28 +272,28 @@ void checkHoldAtPollBoundary(Events &events)
 
 void checkReminderInput(Events &events)
 {
-    const unsigned before = localInputSignals;
+    const unsigned before = graphics::PagerFamilyReminder::inputGeneration();
     poll(8500, {down(a)});
-    assert(localInputSignals == before + 1 && events.received.empty());
+    assert(graphics::PagerFamilyReminder::inputGeneration() == before + 1 && events.received.empty());
     poll(8530, {down(a)});
     poll(8550, {a});
     events.expect(INPUT_BROKER_ANYKEY, 'a');
     poll(8580, {a, 97, down(97)});
-    assert(localInputSignals == before + 1 && events.received.empty());
+    assert(graphics::PagerFamilyReminder::inputGeneration() == before + 1 && events.received.empty());
 
     const InputEvent injected{"cardKB", INPUT_BROKER_ANYKEY, 'a', 0, 0};
     keyboard.notifyObservers(&injected);
     events.expect(INPUT_BROKER_ANYKEY, 'a');
-    assert(localInputSignals == before + 1);
+    assert(graphics::PagerFamilyReminder::inputGeneration() == before + 1);
 
     poll(8630, {down(a), a, down(space), space});
-    assert(localInputSignals == before + 3 && events.received.size() == 2);
+    assert(graphics::PagerFamilyReminder::inputGeneration() == before + 3 && events.received.size() == 2);
     assert(events.received[0].kbchar == 'a' && events.received[1].kbchar == ' ');
     events.received.clear();
 
     poll(8660, {down(a), a, 97, 97, 97, 97, 97, 97, 97, 97});
     events.expect(INPUT_BROKER_ANYKEY, 'a');
-    assert(localInputSignals == before + 3);
+    assert(graphics::PagerFamilyReminder::inputGeneration() == before + 3);
 }
 
 void checkSelectPressIdentity(Events &events)
@@ -250,6 +317,52 @@ void checkSelectPressIdentity(Events &events)
     assert(PagerSelectPress::isAfter(events.received[0].physicalPressId, fence));
     assert(events.received[1].kbchar == 'a' && events.received[1].physicalPressId == 0);
     events.received.clear();
+}
+
+void checkNestedCaptureBacklog(Events &events)
+{
+    class Capture : public Observer<const InputEvent *>
+    {
+      public:
+        std::vector<uint32_t> ids;
+        unsigned capturesLeft = 0;
+
+        void pair()
+        {
+            Wire.fifo = {down(a), a, down(enter), enter};
+            const auto before = PagerSelectPress::latest();
+            assert(keyboard.capturePendingPagerKeys() && Wire.fifo.empty());
+            const auto id = PagerSelectPress::latest();
+            assert(PagerSelectPress::isAfter(id, before));
+            ids.push_back(id);
+        }
+
+      private:
+        int onNotify(const InputEvent *) override
+        {
+            if (capturesLeft) {
+                --capturesLeft;
+                pair(); // The frame-presented callback can capture more FIFO records during dispatch.
+            }
+            return 0;
+        }
+    } capture;
+    capture.observe(&keyboard);
+    for (unsigned i = 0; i < 512; ++i)
+        capture.pair();
+    assert(events.received.empty());
+    capture.capturesLeft = 512;
+    poll(nowMs + 30);
+    assert(capture.capturesLeft == 0 && capture.ids.size() == 1024 && events.received.size() == 2048);
+    for (size_t i = 0; i < capture.ids.size(); ++i) {
+        const auto &letter = events.received[2 * i];
+        const auto &select = events.received[2 * i + 1];
+        assert(letter.kbchar == 'a' && letter.physicalPressId == 0);
+        assert(select.inputEvent == INPUT_BROKER_SELECT && select.physicalPressId == capture.ids[i]);
+    }
+    events.received.clear();
+    poll(nowMs + 30);
+    assert(events.received.empty());
 }
 
 void checkTimerWrap(Events &events)
@@ -321,6 +434,125 @@ void checkKeyboardBus(Events &events)
               << " interrupt clears; three-key burst: " << burstCountReads << " count reads\n";
 }
 
+void checkMatchedReleases(Events &events)
+{
+    constexpr uint8_t q = 1, shift = 29;
+    poll(nowMs + 30, {down(a), down(q), a, q});
+    assert(events.received.size() == 2 && events.received[0].kbchar == 'a' && events.received[1].kbchar == 'q');
+    events.received.clear();
+    poll(nowMs + 30, {down(a), down(q), q, a});
+    assert(events.received.size() == 2 && events.received[0].kbchar == 'q' && events.received[1].kbchar == 'a');
+    events.received.clear();
+
+    poll(nowMs + 30, {down(enter), a, q, backspace}); // An unrelated release cannot select or send.
+    assert(events.received.empty());
+    poll(nowMs + 30, {down(enter), enter, enter});
+    events.expect(INPUT_BROKER_SELECT, 0);
+
+    poll(nowMs + 30, {down(shift), down(shift), down(a), down(q), shift, a, q});
+    assert(events.received.size() == 2 && events.received[0].kbchar == 'A' && events.received[1].kbchar == 'q');
+    events.received.clear();
+}
+
+void checkFullFifoRecovery(Events &events)
+{
+    constexpr uint8_t shift = 29;
+    const auto start = Wire.statusReads;
+    for (bool loseRelease : {false, true}) {
+        poll(nowMs + 30, {down(shift), down(a), a}); // A consumes the modifier, Shift remains physically held.
+        events.expect(INPUT_BROKER_ANYKEY, 'A');
+        Wire.overflow = loseRelease;
+        poll(nowMs + 30, {down(a), a, down(a), a, down(a), a, down(a), a, down(a), a});
+        assert(events.received.size() == 5 && !Wire.overflow);
+        for (const auto &event : events.received)
+            assert(event.kbchar == 'a');
+        events.received.clear();
+        if (loseRelease) {
+            // Shift-up was lost after the FIFO filled. A genuinely new Shift+A must work.
+            poll(nowMs + 30, {down(shift), shift, down(a), a});
+            events.expect(INPUT_BROKER_ANYKEY, 'A');
+        } else {
+            // Still the original held Shift. Repeated down records cannot re-latch it.
+            poll(nowMs + 30, {down(shift), shift, down(a), a});
+            events.expect(INPUT_BROKER_ANYKEY, 'a');
+        }
+    }
+    assert(Wire.statusReads - start == 2);
+    for (bool failStatus : {false, true}) {
+        poll(nowMs + 30, {down(enter)});
+        Wire.overflow = !failStatus;
+        Wire.failStatusRead = failStatus;
+        poll(nowMs + 30, {97, 97, 97, 97, 97, 97, 97, 97, 97, 97});
+        poll(nowMs + 30, {down(enter), enter}); // A repeated down cannot revive an uncertain Select.
+        assert(events.received.empty());
+        poll(nowMs + 30, {down(enter), enter});
+        events.expect(INPUT_BROKER_SELECT, 0);
+    }
+}
+
+void checkWakeBoundary(Events &raw)
+{
+    Events actions;
+    broker.registerSource(&keyboard);
+    actions.observe(&broker);
+    config.device.buzzer_mode = meshtastic_Config_DeviceConfig_BuzzerMode_SYSTEM_ONLY;
+    for (const uint8_t key : {a, enter, uint8_t{29}, space}) {
+        display.awake = false;
+        notification.active = true;
+        const auto before = powerFSM.triggers;
+        const auto haptics = drv.starts;
+        poll(nowMs + 30, {down(key)});
+        assert(powerFSM.triggers == before + 1 && drv.starts == haptics + 1 && !notification.active && actions.received.empty());
+        display.awake = true; // Normal screen wake is asynchronous.
+        poll(nowMs + 700, {down(key), key, key});
+        assert(actions.received.empty() && raw.received.empty() && drv.starts == haptics + 1);
+    }
+    poll(nowMs + 30, {down(a), a});
+    actions.expect(INPUT_BROKER_ANYKEY, 'a');
+    raw.expect(INPUT_BROKER_ANYKEY, 'a');
+    poll(nowMs + 30, {down(enter), enter});
+    actions.expect(INPUT_BROKER_SELECT, 0);
+    raw.expect(INPUT_BROKER_SELECT, 0);
+
+    // A wheel detent wakes through the same broker. A subsequent, visible detent navigates.
+    const InputEvent turn{"RotaryEncoder", INPUT_BROKER_DOWN, 0, 0, 0};
+    display.awake = false;
+    broker.injectInputEvent(&turn);
+    assert(actions.received.empty());
+    display.awake = true;
+    broker.injectInputEvent(&turn);
+    assert(actions.received.size() == 1 && actions.received.front().inputEvent == INPUT_BROKER_DOWN);
+    config.device.buzzer_mode = 0;
+}
+
+#ifndef PAGER_FAMILY_UI
+void checkCallbackTransport()
+{
+    static std::deque<uint8_t> fifo;
+    TLoraPagerKeyboard callbackKeyboard;
+    const auto read = [](uint8_t, uint8_t reg, uint8_t *value, uint8_t) -> uint8_t {
+        *value = 0;
+        if (reg == 0x03)
+            *value = fifo.size();
+        else if (reg == 0x04 && !fifo.empty()) {
+            *value = fifo.front();
+            fifo.pop_front();
+        }
+        return 0;
+    };
+    callbackKeyboard.begin(read, nullptr, TCA8418_KB_ADDR);
+    fifo = {down(a), a};
+    callbackKeyboard.trigger();
+    assert(callbackKeyboard.hasEvent() && callbackKeyboard.dequeueEvent() == 'a' && !callbackKeyboard.hasEvent());
+}
+#endif
+
+#include "check-key-sleep.h"
+#include "check-key-interrupt.h"
+#ifdef PAGER_FAMILY_UI
+#include "check-reminder-order.h"
+#endif
+
 int main()
 {
     Events events;
@@ -334,6 +566,7 @@ int main()
     checkHoldAtPollBoundary(events);
     checkReminderInput(events);
     checkSelectPressIdentity(events);
+    checkNestedCaptureBacklog(events);
     checkTimerWrap(events);
     std::cout << "Pager raw Space hold, compose scope, rollover, FIFO, and keyboard broker replay passed\n";
 #else
@@ -344,6 +577,17 @@ int main()
     std::cout << "Stock Pager Space and Symbol+Space replay passed\n";
 #endif
     checkKeyboardBus(events);
+    checkMatchedReleases(events);
+    checkFullFifoRecovery(events);
+    checkWakeBoundary(events);
+    checkLightSleepKey(events);
+    checkAwakeKeyInterrupt(events);
+#ifdef PAGER_FAMILY_UI
+    checkReminderWakeOrder(events);
+#endif
+#ifndef PAGER_FAMILY_UI
+    checkCallbackTransport();
+#endif
     poll(nowMs + UINT32_C(0x80000001), {down(a), a});
     events.expect(INPUT_BROKER_ANYKEY, 'a');
 }

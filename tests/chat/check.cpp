@@ -76,6 +76,16 @@ bool ownFresh = false;
 bool locationTimeReady = true;
 location::ReceiveStatus receiveState = location::ReceiveStatus::Waiting;
 int receiveQueries = 0;
+uint32_t navigationReads = 0;
+uint32_t homeRead = 0, membersRead = 0;
+
+FamilyGpsSnapshot getFamilyGpsSnapshot()
+{
+    FamilyGpsSnapshot sample;
+    sample.ageMs = ++navigationReads;
+    sample.nowUtc = locationTimeReady ? 1 : 0;
+    return sample;
+}
 location::ShareStatus previewStatus = location::ShareStatus::Ready;
 location::ShareStatus sentStatus = location::ShareStatus::Queued;
 uint32_t previewAge = 4062;
@@ -126,22 +136,19 @@ location::ShareStatus location::transmissionStatus(uint32_t textId)
     radioQueries.push_back(textId);
     return radioStatuses.at(textId);
 }
-location::MemberWindow location::listWindow(FamilyMember *members, size_t capacity, size_t requestedOffset)
+location::MemberWindow location::listWindow(FamilyMember *members, size_t capacity, size_t requestedOffset,
+                                            const FamilyGpsSnapshot &sample)
 {
+    membersRead = sample.ageMs;
     locationWindowCapacity = capacity;
     const size_t count = std::min(capacity, fixes.size());
     const size_t offset = std::min(requestedOffset, fixes.size() - count);
     std::copy_n(fixes.begin() + offset, count, members);
-    return {fixes.size(), offset, count, ownFresh};
+    if (fixes.empty())
+        ++receiveQueries;
+    return {fixes.size(), offset, count, ownFresh, sample.nowUtc != 0, fixes.empty() ? receiveState : ReceiveStatus::Waiting};
 }
 void location::setFinding(bool finding) { findingChanges.push_back(finding); }
-bool location::receiveTimeReady() { return locationTimeReady; }
-location::ReceiveStatus location::receiveStatus()
-{
-    ++receiveQueries;
-    return receiveState;
-}
-
 home::Fix localHomeFix = home::Fix::NoFix;
 int savedHomeRevision = 0;
 int homeSaveCalls = 0;
@@ -150,8 +157,9 @@ bool homeSaveFails = false;
 bool homeClearFails = false;
 uint32_t homeRangeMeters = 0;
 
-home::Status home::view()
+home::Status home::view(const FamilyGpsSnapshot &sample)
 {
+    homeRead = sample.ageMs;
     const bool saved = savedHomeRevision != 0;
     const bool distance = saved && localHomeFix == Fix::Ready;
     const bool nearby = distance && homeRangeMeters <= 15;
@@ -266,7 +274,10 @@ void draw(bool presented = true)
 {
     display.usesFamilyFrame = false;
     display.operations.clear();
+    const auto before = navigationReads;
     ui::drawFrame(&display, nullptr, 0, 0);
+    if (snapshot.page == Page::FindFamily)
+        assert(navigationReads == before + 1 && homeRead == navigationReads && membersRead == navigationReads);
     if (presented)
         ui::onFramePresented();
 #ifndef CONTROLLER_ONLY
@@ -1161,6 +1172,16 @@ void checkEdgePayloads()
     assert(position && position->x > thumbLabel->x + 30 && position->x < thumbLabel->x + 65);
     fakeScreen.overlayShowing = false;
 #endif
+    // The live Family transcript renders the complete incoming packet, including
+    // a glyph that crosses the separate stock history store's 219-byte limit.
+    for (const std::string &glyph : {std::string("é"), std::string("⌂"), std::string("👍")}) {
+        for (size_t bytes = 1; bytes < glyph.size(); ++bytes) {
+            const std::string wire = std::string(219 - bytes, 'x') + glyph + "tail";
+            incoming(wire);
+            ui::drawFrame(&display, nullptr, 0, 0);
+            assert(snapshot.messages.back().text == wire && snapshot.messages.back().heightPx > 0);
+        }
+    }
     const std::string start = "Begin ";
     const std::string end = " EndMarker";
     type(start + std::string(MAX_TEXT_LENGTH - start.size() - end.size(), 'W') + end + "too long");
@@ -1870,8 +1891,12 @@ void checkRandomizedInteractions()
         assert(snapshot.messages.size() <= 40 && snapshot.draft.size() <= MAX_TEXT_LENGTH);
         if (action == 9)
             assert(snapshot.messages.size() == sizeBefore);
-        if (action == 11)
-            assert(snapshot.page == Page::Chat && snapshot.draft.empty());
+        // This fixture changes only the first byte of a synthetic 16-byte key.
+        // When that byte wraps, the all-zero key sends the Pager to setup.
+        if (action == 11) {
+            const auto expected = channels.slots[2].settings.psk.bytes[0] ? Page::Chat : Page::Setup;
+            assert(snapshot.page == expected && snapshot.draft.empty());
+        }
         if (fakeCanned.sent.size() != previousSends) {
             assert(action == 2 && before == Page::Confirm && selected == 1);
             assert(fakeCanned.sent.size() == previousSends + 1 && fakeCanned.sent.back() == previousDraft);
@@ -2298,8 +2323,11 @@ void checkMessageLayoutCache()
     };
     auto fresh = chatFrame(editable, false);
     auto cached = chatFrame(transcript, true);
-    TFTDisplay freshDisplay;
+    // Compare the same clipped transcript with a halfword-aligned buffer and a word-aligned one.
+    TFTDisplay freshDisplay(true);
     TFTDisplay cachedDisplay;
+    assert(reinterpret_cast<uintptr_t>(freshDisplay.familyDrawBuffer()) % 4 == 2);
+    assert(reinterpret_cast<uintptr_t>(cachedDisplay.familyDrawBuffer()) % 4 == 0);
     const auto compare = [&](int scrollY, bool overlay, bool trackRead) {
         fresh.scrollY = cached.scrollY = scrollY;
         fresh.showStockOverlay = cached.showStockOverlay = overlay;

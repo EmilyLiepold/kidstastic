@@ -22,12 +22,24 @@ if [[ "${SANITIZE:-0}" == 1 ]]; then
 fi
 
 sources=("$source/input/TCA8418KeyboardBase.cpp" "$source/input/TLoraPagerKeyboard.cpp" "$source/input/kbI2cBase.cpp")
+threads="$source/../.pio/libdeps/tlora-pager-family/ArduinoThread"
+flags+=(-DARDUINO=10800 -I "$threads")
+sources+=("$threads/Thread.cpp" "$threads/ThreadController.cpp")
+sed -n -e '/^void InputBroker::registerSource(/,/^}/p' -e '/^bool InputBroker::wakeForPagerInput(/,/^}/p' \
+    -e '/^int InputBroker::handleInputEvent(/,/^}/p' \
+    "$source/input/InputBroker.cpp" > "$scratch/broker.inc"
+sed -n '/^esp_sleep_wakeup_cause_t doLightSleep(/,/^}/p' "$source/sleep.cpp" > "$scratch/light-sleep.inc"
+sed -n -e '/^int32_t ExternalNotificationModule::runOnce(/,/^}/p' \
+    -e '/^void ExternalNotificationModule::stopNow(/,/^}/p' \
+    -e '/^void ExternalNotificationModule::familyReminderSettingsChanged(/,/^}/p' \
+    "$source/modules/ExternalNotificationModule.cpp" > "$scratch/reminder-order.inc"
+test -s "$scratch/light-sleep.inc"
 for variant in family stock; do
     variant_flags=()
     if [[ "$variant" == family ]]; then
-        variant_flags+=(-DPAGER_FAMILY_UI=1)
+        variant_flags+=(-DPAGER_FAMILY_UI=1 "$source/graphics/PagerFamilyReminder.cpp")
     fi
-    "${CXX:-clang++}" "${flags[@]}" "${variant_flags[@]}" -I "$tests/include" -I "$source" \
+    "${CXX:-clang++}" "${flags[@]}" "${variant_flags[@]}" -DHAS_SCREEN=1 -I "$tests/include" -I "$source" -I "$scratch" \
         "${sources[@]}" "$tests/check.cpp" -o "$scratch/check-$variant"
     "$scratch/check-$variant"
 done

@@ -1,5 +1,5 @@
 diff --git a/src/graphics/Screen.cpp b/src/graphics/Screen.cpp
-index 39de336ea9c1d7d51b767d253acae2467c233eb0..e73a268ed1c412b90e9bcfd132598f8a91cf64ce 100644
+index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c17d6e9a0 100644
 --- a/src/graphics/Screen.cpp
 +++ b/src/graphics/Screen.cpp
 @@ -29,6 +29,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
@@ -85,11 +85,17 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..e73a268ed1c412b90e9bcfd132598f8a
      uint8_t originalPosition = ui->getUiState()->currentFrame;
      uint8_t previousFrameCount = framesetInfo.frameCount;
      FramesetInfo fsi; // Location of specific frames, for applying focus parameter
-@@ -1620,6 +1664,30 @@ void Screen::setFastFramerate()
+@@ -1620,12 +1664,49 @@ void Screen::setFastFramerate()
      runASAP = true;
  }
 
 +#ifdef PAGER_FAMILY_UI
++bool Screen::isFamilyFrameUncovered() const
++{
++    return screenOn && isFamilyFrameActive() && NotificationRenderer::current_notification_type != notificationTypeEnum::text_input &&
++           !NotificationRenderer::isOverlayBannerShowing();
++}
++
 +void Screen::requestFamilyInputFrame()
 +{
 +    if (familyFrameSchedule.request()) {
@@ -116,7 +122,33 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..e73a268ed1c412b90e9bcfd132598f8a
  int Screen::handleStatusUpdate(const meshtastic::Status *arg)
  {
      switch (arg->getStatusType()) {
-@@ -1801,7 +1869,9 @@ int Screen::handleUIFrameEvent(const UIFrameEvent *event)
+     case STATUS_TYPE_NODE:
+         if (showingNormalScreen && nodeStatus->getLastNumTotal() != nodeStatus->getNumTotal()) {
+-            setFrames(FOCUS_PRESERVE); // Regen the list of screen frames (returning to same frame, if possible)
++#ifdef PAGER_FAMILY_UI
++            if (isFamilyFrameUncovered()) {
++                // Chat stores sender labels at receipt. Other pages can pick up a new node name on the next input frame.
++                if (!PagerFamilyUI::isLatestFamilyChatVisible())
++                    requestFamilyInputFrame();
++            } else
++#endif
++                setFrames(FOCUS_PRESERVE);
+         }
+         nodeDB->updateGUI = false;
+         break;
+@@ -1790,6 +1871,11 @@ int Screen::handleUIFrameEvent(const UIFrameEvent *event)
+
+         // Regenerate the frameset, while attempting to maintain focus on the current frame
+         else if (event->action == UIFrameEvent::Action::REGENERATE_FRAMESET_BACKGROUND) {
++#ifdef PAGER_FAMILY_UI
++            // Stock module pages never belong to the single Family frameset.
++            if (isFamilyFrameUncovered())
++                return 0;
++#endif
+             setFrames(FOCUS_PRESERVE);
+         }
+
+@@ -1801,7 +1887,9 @@ int Screen::handleUIFrameEvent(const UIFrameEvent *event)
          // Jump directly to the Text Message screen
          else if (event->action == UIFrameEvent::Action::SWITCH_TO_TEXTMESSAGE) {
              setFrames(FOCUS_PRESERVE); // preserve current frame ordering
@@ -126,7 +158,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..e73a268ed1c412b90e9bcfd132598f8a
              setFastFramerate(); // force redraw ASAP
          }
      }
-@@ -1833,7 +1903,11 @@ int Screen::handleInputEvent(const InputEvent *event)
+@@ -1833,7 +1921,11 @@ int Screen::handleInputEvent(const InputEvent *event)
  #endif
      if (NotificationRenderer::isOverlayBannerShowing()) {
          NotificationRenderer::inEvent = *event;
@@ -138,7 +170,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..e73a268ed1c412b90e9bcfd132598f8a
          ui->setOverlays(overlays, sizeof(overlays) / sizeof(overlays[0]));
          setFastFramerate(); // Draw ASAP
          ui->update();
-@@ -1841,6 +1915,12 @@ int Screen::handleInputEvent(const InputEvent *event)
+@@ -1841,6 +1933,12 @@ int Screen::handleInputEvent(const InputEvent *event)
          menuHandler::handleMenuSwitch(dispdev);
          return 0;
      }
@@ -151,7 +183,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..e73a268ed1c412b90e9bcfd132598f8a
      // UP/DOWN in message screen scrolls through message threads
      if (ui->getUiState()->currentFrame == framesetInfo.positions.textMessage) {
  
-@@ -2010,6 +2090,7 @@ int Screen::handleInputEvent(const InputEvent *event)
+@@ -2010,6 +2108,7 @@ int Screen::handleInputEvent(const InputEvent *event)
          }
      }
  
@@ -159,7 +191,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..e73a268ed1c412b90e9bcfd132598f8a
      return 0;
  }
  
-@@ -2034,6 +2115,13 @@ bool Screen::isOverlayBannerShowing()
+@@ -2034,6 +2133,13 @@ bool Screen::isOverlayBannerShowing()
      return NotificationRenderer::isOverlayBannerShowing();
  }
  
@@ -174,10 +206,21 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..e73a268ed1c412b90e9bcfd132598f8a
  
  #else
 diff --git a/src/graphics/TFTDisplay.cpp b/src/graphics/TFTDisplay.cpp
-index ea700ef3eb966e68a2d34ab05763705197f1155d..2a4f486c8d050cd7fd8d80d09d2c5ff5bd913ad4 100644
+index ea700ef3eb966e68a2d34ab05763705197f1155d..42697cac6236c401b9c61b7a09776935422585ce 100644
 --- a/src/graphics/TFTDisplay.cpp
 +++ b/src/graphics/TFTDisplay.cpp
-@@ -1154,6 +1154,16 @@ static LGFX *tft = nullptr;
+@@ -632,6 +632,10 @@ class LGFX : public lgfx::LGFX_Device
+ static LGFX *tft = nullptr;
+
+ #elif defined(ST7796_CS)
++#ifdef T_LORA_PAGER
++// Use the same LGFX_Device base class as the pinned library's LGFXBase.cpp.
++#include <lgfx/v1/LGFXBase.hpp>
++#endif
+ #include <LovyanGFX.hpp> // Graphics and font library for ST7796 driver chip
+
+ class LGFX : public lgfx::LGFX_Device
+@@ -1154,6 +1158,16 @@ static LGFX *tft = nullptr;
  #include "TFTDisplay.h"
  #include <SPI.h>
  
@@ -194,28 +237,53 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..2a4f486c8d050cd7fd8d80d09d2c5ff5
  #ifdef UNPHONE
  #include "unPhone.h"
  extern unPhone unphone;
-@@ -1195,6 +1205,9 @@ TFTDisplay::TFTDisplay(uint8_t address, int sda, int scl, OLEDDISPLAY_GEOMETRY g
+@@ -1195,6 +1209,10 @@ TFTDisplay::TFTDisplay(uint8_t address, int sda, int scl, OLEDDISPLAY_GEOMETRY g
  
  TFTDisplay::~TFTDisplay()
  {
 +#ifdef PAGER_FAMILY_UI
++    free(familyDrawing);
 +    free(previousFamilyFrame);
 +#endif
      // Clean up allocated line pixel buffer to prevent memory leak
      if (linePixelBuffer != nullptr) {
          free(linePixelBuffer);
-@@ -1202,14 +1215,44 @@ TFTDisplay::~TFTDisplay()
+@@ -1202,14 +1220,68 @@ TFTDisplay::~TFTDisplay()
      }
  }
  
 +#ifdef PAGER_FAMILY_UI
-+void TFTDisplay::displayFamilyFrame(const uint16_t *pixels)
++// LovyanGFX may read up to a 32-bit boundary for a short SPI register write.
++// Reserve one trailing RGB565 word for a narrow window at the bottom right.
++static uint16_t *allocatePagerFrame(int width, int height)
++{
++    const size_t pixels = static_cast<size_t>(width) * height;
++    auto *buffer = static_cast<uint16_t *>(ps_malloc((pixels + 1) * sizeof(uint16_t)));
++    if (buffer)
++        buffer[pixels] = 0;
++    return buffer;
++}
++
++uint16_t *TFTDisplay::familyDrawBuffer()
++{
++    if (!triedFamilyDrawing) {
++        triedFamilyDrawing = true;
++        familyDrawing = allocatePagerFrame(displayWidth, displayHeight);
++    }
++    return familyDrawing;
++}
++
++void TFTDisplay::displayFamilyFrame()
 +{
 +    if (!previousFamilyFrame && !showingFamilyFrame)
-+        previousFamilyFrame = static_cast<uint16_t *>(ps_malloc(displayWidth * displayHeight * sizeof(*pixels)));
++        previousFamilyFrame = allocatePagerFrame(displayWidth, displayHeight);
 +
-+    refreshFamilyFrame = !graphics::PagerFamilyDisplay::present(*tft, pixels, previousFamilyFrame, displayWidth, displayHeight,
++    refreshFamilyFrame = !graphics::PagerFamilyDisplay::present(*tft, familyDrawing, previousFamilyFrame, displayWidth, displayHeight,
 +                                                                !showingFamilyFrame || refreshFamilyFrame);
++    // A complete opaque paint owns the next reference. A clipped paint
++    // leaves the panel mixed and must be followed by a forced refresh.
++    if (!refreshFamilyFrame && previousFamilyFrame)
++        std::swap(familyDrawing, previousFamilyFrame);
 +    showingFamilyFrame = true;
 +}
 +#endif
@@ -226,10 +294,10 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..2a4f486c8d050cd7fd8d80d09d2c5ff5
 +    concurrency::LockGuard g(spiLock);
 +
 +#ifdef PAGER_FAMILY_UI
-+    const auto *familyFrame = pendingFamilyFrame;
-+    pendingFamilyFrame = nullptr;
++    const bool familyFrame = pendingFamilyFrame;
++    pendingFamilyFrame = false;
 +    if (familyFrame && !fromBlank && !graphics::NotificationRenderer::isOverlayBannerShowing()) {
-+        displayFamilyFrame(familyFrame);
++        displayFamilyFrame();
 +        return;
 +    }
 +    if (showingFamilyFrame) {
@@ -251,7 +319,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..2a4f486c8d050cd7fd8d80d09d2c5ff5
      uint32_t x, y;
      uint32_t y_byteIndex;
      uint8_t y_byteMask;
-@@ -1301,6 +1344,7 @@ void TFTDisplay::display(bool fromBlank)
+@@ -1301,6 +1373,7 @@ void TFTDisplay::display(bool fromBlank)
      // Copy the Buffer to the Back Buffer
      if (somethingChanged)
          memcpy(buffer_back, buffer, displayBufferSize);
@@ -259,7 +327,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..2a4f486c8d050cd7fd8d80d09d2c5ff5
  }
 
  void TFTDisplay::sdlLoop()
-@@ -1351,6 +1395,12 @@ void TFTDisplay::sendCommand(uint8_t com)
+@@ -1351,6 +1424,12 @@ void TFTDisplay::sendCommand(uint8_t com)
      // handle display on/off directly
      switch (com) {
      case DISPLAYON: {
@@ -273,21 +341,22 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..2a4f486c8d050cd7fd8d80d09d2c5ff5
          backlightEnable->set(true);
  #if ARCH_PORTDUINO
 diff --git a/src/graphics/TFTDisplay.h b/src/graphics/TFTDisplay.h
-index a64922d23abfc06d206cd0f430dd185b18d61c39..e5f4548fb3a38a79fd3a335c6d7a006aa89e706b 100644
+index a64922d23abfc06d206cd0f430dd185b18d61c39..395dea58e4237fbad041c6c454f5efc75a1b5807 100644
 --- a/src/graphics/TFTDisplay.h
 +++ b/src/graphics/TFTDisplay.h
-@@ -26,6 +26,10 @@ class TFTDisplay : public OLEDDisplay
+@@ -26,6 +26,11 @@ class TFTDisplay : public OLEDDisplay
      // Write the buffer to the display memory
      virtual void display() override { display(false); };
      virtual void display(bool fromBlank);
 +#ifdef PAGER_FAMILY_UI
-+    // Lend one native RGB565 frame, in display order, until the next display() call.
-+    void setFamilyFrame(const uint16_t *pixels) { pendingFamilyFrame = pixels; }
++    // Only publish a native frame once the renderer has drawn the whole page.
++    uint16_t *familyDrawBuffer();
++    void finishFamilyFrame() { pendingFamilyFrame = true; }
 +#endif
      void sdlLoop();
  
      // Turn the display upside down
-@@ -63,4 +67,15 @@ class TFTDisplay : public OLEDDisplay
+@@ -63,4 +68,17 @@ class TFTDisplay : public OLEDDisplay
      virtual bool connect() override;
  
      uint16_t *linePixelBuffer = nullptr;
@@ -298,8 +367,10 @@ index a64922d23abfc06d206cd0f430dd185b18d61c39..e5f4548fb3a38a79fd3a335c6d7a006a
 +#endif
 +#ifdef PAGER_FAMILY_UI
 +  private:
-+    void displayFamilyFrame(const uint16_t *pixels);
-+    const uint16_t *pendingFamilyFrame = nullptr;
++    void displayFamilyFrame();
++    uint16_t *familyDrawing = nullptr;
++    bool triedFamilyDrawing = false;
++    bool pendingFamilyFrame = false;
 +    uint16_t *previousFamilyFrame = nullptr;
 +    bool showingFamilyFrame = false;
 +    bool refreshFamilyFrame = true;
@@ -321,10 +392,10 @@ index 2fd9bf54108d217c3b0294dbed6db5acfc08e885..06efd42fc807c15a9457ce1b42435901
          hasUnreadMessage = true;
  
 diff --git a/src/input/InputBroker.cpp b/src/input/InputBroker.cpp
-index c84eb2c0c0e847cea9e0cfe8e4fa036f36a341e9..4943011c828b4ff216afa3b7a41aaca20abeb530 100644
+index c84eb2c0c0e847cea9e0cfe8e4fa036f36a341e9..c1911e090a88f3323ef9d7935e0abe2e8982c4b2 100644
 --- a/src/input/InputBroker.cpp
 +++ b/src/input/InputBroker.cpp
-@@ -86,7 +86,13 @@ void InputBroker::queueInputEvent(const InputEvent *event)
+@@ -86,12 +86,24 @@ void InputBroker::queueInputEvent(const InputEvent *event)
      if (xPortInIsrContext() == pdTRUE) {
          xQueueSendFromISR(inputEventQueue, event, NULL);
      } else {
@@ -338,10 +409,66 @@ index c84eb2c0c0e847cea9e0cfe8e4fa036f36a341e9..4943011c828b4ff216afa3b7a41aaca2
      }
  }
 
-@@ -123,6 +129,12 @@ int InputBroker::handleInputEvent(const InputEvent *event)
+ void InputBroker::processInputEventQueue()
+ {
++#if defined(T_LORA_PAGER) && defined(ARCH_ESP32)
++    if (pagerWheelWakePending) {
++        pagerWheelWakePending = false;
++        wakeForPagerInput("RotaryEncoder");
++    }
++#endif
+     InputEvent event;
+     while (xQueueReceive(inputEventQueue, &event, 0)) {
+         handleInputEvent(&event);
+@@ -99,12 +111,40 @@ void InputBroker::processInputEventQueue()
+ }
+ #endif
+
++#ifdef T_LORA_PAGER
++bool InputBroker::wakeForPagerInput(const char *source)
++{
++#if HAS_SCREEN
++    if (screen && !screen->isScreenOn()) {
++        // Both callers run on the main loop. The normal dark-screen path consumes this event.
++        const InputEvent wake{source, INPUT_BROKER_USER_PRESS, 0, 0, 0};
++        handleInputEvent(&wake);
++        return true;
++    }
++#endif
++    return false;
++}
++#ifdef ARCH_ESP32
++void InputBroker::requestPagerWheelWake()
++{
++    // The resume observer and the queue consumer both run on the main task.
++    // Let lsIdle finish its transition before waking the display.
++    pagerWheelWakePending = true;
++    concurrency::mainDelay.interrupt();
++}
++#endif
++#endif
++
+ int InputBroker::handleInputEvent(const InputEvent *event)
+ {
+ #if HAS_SCREEN
+     bool screenWasOff = false;
+     if (screen) {
+         screenWasOff = !screen->isScreenOn();
++#ifdef T_LORA_PAGER
++        if (screenWasOff && event && event->physicalPressId)
++            wakePressId = event->physicalPressId;
++#endif
+     }
+ #endif
+     powerFSM.trigger(EVENT_INPUT);
+@@ -123,6 +163,16 @@ int InputBroker::handleInputEvent(const InputEvent *event)
      }
  #endif
  
++#if HAS_SCREEN && defined(T_LORA_PAGER)
++    if (event && event->physicalPressId && event->physicalPressId == wakePressId)
++        return 0;
++#endif
 +#ifdef PAGER_FAMILY_UI
 +    if (event && (event->inputEvent == INPUT_BROKER_SEND_PING || event->kbchar == INPUT_BROKER_SEND_PING)) {
 +        return 0;
@@ -608,7 +735,7 @@ index 42c24c783f6c5bc96ee1b7e9dc7522d27e14a8d1..d43c5ae39532ae5ac9481b0a2e922f25
 \ No newline at end of file
 +}
 diff --git a/src/modules/CannedMessageModule.cpp b/src/modules/CannedMessageModule.cpp
-index 7d528930a3cc1cab89780846814f6a57c29f7ad9..952469bd5a2888fba2e1d1242d6ee7b62e4bb1e9 100644
+index 7d528930a3cc1cab89780846814f6a57c29f7ad9..9f7a90724a1992194c9fbd7502667f28b3d1f99c 100644
 --- a/src/modules/CannedMessageModule.cpp
 +++ b/src/modules/CannedMessageModule.cpp
 @@ -14,6 +14,10 @@
@@ -678,7 +805,7 @@ index 7d528930a3cc1cab89780846814f6a57c29f7ad9..952469bd5a2888fba2e1d1242d6ee7b6
      // Manually find the node by number to check PKI capability
      meshtastic_NodeInfoLite *node = nullptr;
      size_t numMeshNodes = nodeDB->getNumMeshNodes();
-@@ -1066,9 +1098,13 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+@@ -1066,12 +1098,17 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
          p->pki_encrypted = true;
          p->channel = 0; // force PKI
      }
@@ -693,8 +820,13 @@ index 7d528930a3cc1cab89780846814f6a57c29f7ad9..952469bd5a2888fba2e1d1242d6ee7b6
 +#endif
  
      // Copy payload
-     p->decoded.payload.size = strlen(message);
-@@ -1079,11 +1115,13 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+-    p->decoded.payload.size = strlen(message);
++    const size_t textBytes = strlen(message);
++    p->decoded.payload.size = textBytes;
+     memcpy(p->decoded.payload.bytes, message, p->decoded.payload.size);
+
+     if (moduleConfig.canned_message.send_bell && p->decoded.payload.size < meshtastic_Constants_DATA_PAYLOAD_LEN) {
+@@ -1079,11 +1116,13 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
          p->decoded.payload.bytes[p->decoded.payload.size] = '\0';
      }
  
@@ -710,7 +842,7 @@ index 7d528930a3cc1cab89780846814f6a57c29f7ad9..952469bd5a2888fba2e1d1242d6ee7b6
      // Show banner immediately
      if (screen) {
          graphics::BannerOverlayOptions opts;
-@@ -1091,6 +1129,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+@@ -1091,6 +1130,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
          opts.durationMs = 2000;
          screen->showOverlayBanner(opts);
      }
@@ -718,7 +850,17 @@ index 7d528930a3cc1cab89780846814f6a57c29f7ad9..952469bd5a2888fba2e1d1242d6ee7b6
  
      // Save outgoing message
      StoredMessage sm;
-@@ -1113,6 +1152,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+@@ -1102,9 +1142,6 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+
+     sm.sender = nodeDB->getNodeNum(); // us
+     sm.channelIndex = channel;
+-    size_t len = strnlen(message, MAX_MESSAGE_SIZE - 1);
+-    sm.textOffset = MessageStore::storeText(message, len);
+-    sm.textLength = len;
+
+     // Classify broadcast vs DM
+     if (dest == NODENUM_BROADCAST) {
+@@ -1113,6 +1150,7 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
      } else {
          sm.dest = dest;
          sm.type = MessageType::DM_TO_US;
@@ -726,21 +868,22 @@ index 7d528930a3cc1cab89780846814f6a57c29f7ad9..952469bd5a2888fba2e1d1242d6ee7b6
          // Only add as favorite if our role is not router-like (ROUTER, ROUTER_LATE, CLIENT_BASE)
          if (config.device.role != meshtastic_Config_DeviceConfig_Role_ROUTER &&
              config.device.role != meshtastic_Config_DeviceConfig_Role_ROUTER_LATE &&
-@@ -1122,11 +1162,12 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+@@ -1122,11 +1160,12 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
          } else {
              LOG_DEBUG("Not favoriting node %x because role is router-like", dest);
          }
 +#endif
      }
      sm.ackStatus = AckStatus::NONE;
++    messageStore.addLiveMessage(sm, message, textBytes);
+
+-    messageStore.addLiveMessage(std::move(sm));
 -
-     messageStore.addLiveMessage(std::move(sm));
- 
 +#ifndef PAGER_FAMILY_UI
      // Auto-switch thread view on outgoing message
      if (sm.type == MessageType::BROADCAST) {
          graphics::MessageRenderer::setThreadMode(graphics::MessageRenderer::ThreadMode::CHANNEL, sm.channelIndex);
-@@ -1143,6 +1184,8 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
+@@ -1143,6 +1182,8 @@ void CannedMessageModule::sendText(NodeNum dest, ChannelIndex channel, const cha
      UIFrameEvent e;
      e.action = UIFrameEvent::Action::SWITCH_TO_TEXTMESSAGE;
      notifyObservers(&e);
@@ -749,7 +892,7 @@ index 7d528930a3cc1cab89780846814f6a57c29f7ad9..952469bd5a2888fba2e1d1242d6ee7b6
  }
  
  int32_t CannedMessageModule::runOnce()
-@@ -2107,6 +2150,7 @@ void CannedMessageModule::drawFrame(OLEDDisplay *display, OLEDDisplayUiState *st
+@@ -2107,6 +2148,7 @@ void CannedMessageModule::drawFrame(OLEDDisplay *display, OLEDDisplayUiState *st
      }
  }
  
@@ -757,7 +900,7 @@ index 7d528930a3cc1cab89780846814f6a57c29f7ad9..952469bd5a2888fba2e1d1242d6ee7b6
  // Return SNR limit based on modem preset
  static float getSnrLimit(meshtastic_Config_LoRaConfig_ModemPreset preset)
  {
-@@ -2148,9 +2192,21 @@ static const char *getSignalGrade(float snr, int32_t rssi, float snrLimit, int &
+@@ -2148,9 +2190,21 @@ static const char *getSignalGrade(float snr, int32_t rssi, float snrLimit, int &
          return "Bad";
      }
  }
@@ -779,7 +922,7 @@ index 7d528930a3cc1cab89780846814f6a57c29f7ad9..952469bd5a2888fba2e1d1242d6ee7b6
      // Only process routing ACK/NACK packets that are responses to our own outbound
      if (mp.decoded.portnum == meshtastic_PortNum_ROUTING_APP && waitingForAck && mp.to == nodeDB->getNodeNum() &&
          mp.decoded.request_id == this->lastRequestId) // only ACKs for our last sent packet
-@@ -2269,6 +2325,7 @@ ProcessMessage CannedMessageModule::handleReceived(const meshtastic_MeshPacket &
+@@ -2269,6 +2323,7 @@ ProcessMessage CannedMessageModule::handleReceived(const meshtastic_MeshPacket &
              }
          }
      }
@@ -787,7 +930,7 @@ index 7d528930a3cc1cab89780846814f6a57c29f7ad9..952469bd5a2888fba2e1d1242d6ee7b6
  
      return ProcessMessage::CONTINUE;
  }
-@@ -2361,9 +2418,15 @@ void CannedMessageModule::handleSetCannedMessageModuleMessages(const char *from_
+@@ -2361,9 +2416,15 @@ void CannedMessageModule::handleSetCannedMessageModuleMessages(const char *from_
  {
      int changed = 0;
  
@@ -848,10 +991,10 @@ index f6cb4d0117a12c50cb62b709e24e03caaaefd00c..7ed66d018752b46112522c7fd7957da4
      int splitConfiguredMessages();
      int getNextIndex();
 diff --git a/src/modules/ExternalNotificationModule.cpp b/src/modules/ExternalNotificationModule.cpp
-index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7a894b50a 100644
+index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7eb585ad4d 100644
 --- a/src/modules/ExternalNotificationModule.cpp
 +++ b/src/modules/ExternalNotificationModule.cpp
-@@ -24,6 +24,12 @@
+@@ -24,6 +24,17 @@
  #include "mesh/generated/meshtastic/rtttl.pb.h"
  #include <Arduino.h>
  
@@ -859,12 +1002,32 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
 +#include "graphics/PagerFamilyAlerts.h"
 +#include "graphics/PagerFamilyChannel.h"
 +#include "mesh/Channels.h"
++#ifdef T_LORA_PAGER
++#include "input/RotaryEncoderImpl.h"
++#include "input/cardKbI2cImpl.h"
++#endif
++#include <algorithm>
 +#endif
 +
  #if defined(HAS_RGB_LED)
  #include "AmbientLightingThread.h"
  uint8_t red = 0;
-@@ -67,8 +73,27 @@ uint32_t externalTurnedOn[3] = {};
+@@ -54,6 +65,14 @@ bool ascending = true;
+ #define EXT_NOTIFICATION_MODULE_OUTPUT_MS 1000
+
+ #define EXT_NOTIFICATION_FAST_THREAD_MS 25
++#ifdef HAS_I2S
++// Leave room for a display transfer or other main-loop work while sound is active.
++#ifdef T_LORA_PAGER
++static constexpr int32_t i2sPlaybackPollMs = 10;
++#else
++static constexpr int32_t i2sPlaybackPollMs = EXT_NOTIFICATION_FAST_THREAD_MS;
++#endif
++#endif
+
+ #define ASCII_BELL 0x07
+
+@@ -67,8 +86,39 @@ uint32_t externalTurnedOn[3] = {};
  
  static const char *rtttlConfigFile = "/prefs/ringtone.proto";
  
@@ -878,12 +1041,24 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
 +#ifdef PAGER_FAMILY_UI
 +    const auto context = familyReminderContext();
 +    const auto due = familyReminder.check(millis(), context);
-+    if (due.repeat && graphics::PagerFamilyReminder::inputGeneration() == context.localInputGeneration)
-+        playFamilyAlert();
++    if (due.repeat) {
++#ifdef T_LORA_PAGER
++        // The keyboard worker follows this task after a sleep wake. Account for raw presses already in its FIFO.
++        if (cardKbI2cImpl)
++            cardKbI2cImpl->capturePendingPagerKeys();
++        const uint32_t pendingWheel = rotaryEncoderImpl ? rotaryEncoderImpl->settledPendingPress() : 0;
++#else
++        constexpr uint32_t pendingWheel = 0;
++#endif
++        if (!familyReminder.hasWheelInputSinceArrival(pendingWheel) &&
++            graphics::PagerFamilyReminder::inputGeneration() == context.localInputGeneration)
++            playFamilyAlert(context.channelGeneration);
++    }
 +    if (familySoundPlaying) {
-+        if (context.enabled && graphics::PagerFamilyAlerts::getMode() == graphics::PagerFamilyAlerts::Mode::Sound &&
++        if (context.enabled && familySoundGeneration == context.channelGeneration &&
++            graphics::PagerFamilyAlerts::getMode() == graphics::PagerFamilyAlerts::Mode::Sound &&
 +            audioThread->isPlaying())
-+            return EXT_NOTIFICATION_FAST_THREAD_MS;
++            return std::min(i2sPlaybackPollMs, due.waitMs);
 +        audioThread->stop();
 +        familySoundPlaying = false;
 +    }
@@ -892,7 +1067,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
      if (!moduleConfig.external_notification.enabled) {
          return INT32_MAX; // we don't need this thread here...
      } else {
-@@ -137,7 +162,7 @@ int32_t ExternalNotificationModule::runOnce()
+@@ -137,10 +187,10 @@ int32_t ExternalNotificationModule::runOnce()
              if (audioThread->isPlaying()) {
                  // Continue playing
              } else if (isNagging && (nagCycleCutoff >= millis())) {
@@ -900,8 +1075,12 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
 +                audioThread->beginRttl(rtttlConfig.ringtone);
              }
              // we need fast updates to play the RTTTL
-             delay = EXT_NOTIFICATION_FAST_THREAD_MS;
-@@ -157,6 +182,7 @@ int32_t ExternalNotificationModule::runOnce()
+-            delay = EXT_NOTIFICATION_FAST_THREAD_MS;
++            delay = i2sPlaybackPollMs;
+         }
+ #endif
+         // now let the PWM buzzer play
+@@ -157,6 +207,7 @@ int32_t ExternalNotificationModule::runOnce()
  
          return delay;
      }
@@ -909,7 +1088,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
  }
  
  /**
-@@ -173,7 +199,12 @@ bool ExternalNotificationModule::canBuzz()
+@@ -173,7 +224,12 @@ bool ExternalNotificationModule::canBuzz()
  
  bool ExternalNotificationModule::wantPacket(const meshtastic_MeshPacket *p)
  {
@@ -922,7 +1101,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
  }
  
  /**
-@@ -244,8 +275,24 @@ bool ExternalNotificationModule::nagging()
+@@ -244,8 +300,24 @@ bool ExternalNotificationModule::nagging()
      return isNagging;
  }
  
@@ -947,7 +1126,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
      LOG_INFO("Turning off external notification: ");
      LOG_INFO("Stop RTTTL playback");
      rtttl::stop();
-@@ -275,6 +322,7 @@ void ExternalNotificationModule::stopNow()
+@@ -275,6 +347,7 @@ void ExternalNotificationModule::stopNow()
      pinMode(0, INPUT);
  #endif
  #endif
@@ -955,7 +1134,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
  }
  
  ExternalNotificationModule::ExternalNotificationModule()
-@@ -307,7 +355,7 @@ ExternalNotificationModule::ExternalNotificationModule()
+@@ -307,7 +380,7 @@ ExternalNotificationModule::ExternalNotificationModule()
      // moduleConfig.external_notification.alert_message_buzzer = true;
  
      if (moduleConfig.external_notification.enabled) {
@@ -964,7 +1143,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
          if (inputBroker) // put our callback in the inputObserver list
              inputObserver.observe(inputBroker);
  #endif
-@@ -356,12 +404,101 @@ ExternalNotificationModule::ExternalNotificationModule()
+@@ -356,12 +429,125 @@ ExternalNotificationModule::ExternalNotificationModule()
          }
      } else {
          LOG_INFO("External Notification Module Disabled");
@@ -1000,22 +1179,38 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
 +
 +graphics::PagerFamilyReminder::Context ExternalNotificationModule::familyReminderContext() const
 +{
-+    const uint32_t generation = graphics::PagerFamilyChannel::fingerprint();
-+    const int index = generation ? graphics::PagerFamilyChannel::find() : -1;
++    uint32_t generation;
++    const int index = graphics::PagerFamilyChannel::find(generation);
 +    bool enabled = index >= 0 && !isSilenced && graphics::PagerFamilyAlerts::getMode() != graphics::PagerFamilyAlerts::Mode::Off;
 +    if (enabled) {
 +        const auto &channel = channels.getByIndex(index).settings;
 +        enabled = !channel.has_module_settings || !channel.module_settings.is_muted;
-     }
-+    return {generation, graphics::PagerFamilyReminder::inputGeneration(), enabled};
- }
- 
++    }
++    graphics::PagerFamilyReminder::Context context{generation, graphics::PagerFamilyReminder::inputGeneration(), enabled};
++#ifdef T_LORA_PAGER
++    if (rotaryEncoderImpl)
++        context.pendingWheelPress = rotaryEncoderImpl->settledPendingPress();
++#endif
++    return context;
++}
++
++int32_t ExternalNotificationModule::familyAlertSleepBudgetMs(uint32_t now)
++{
++    // Ringtone samples are supplied by runOnce on the same cooperative loop as PowerFSM.
++    if (familySoundPlaying)
++        return 0;
++    if (familyReminder.pending())
++        familyReminder.refresh(familyReminderContext());
++    return familyReminder.waitMs(now);
++}
++
 +void ExternalNotificationModule::notifyFamilyMessage(const meshtastic_MeshPacket &packet, bool visibleBeforeArrival)
 +{
 +    if (!graphics::PagerFamilyChannel::matches(packet))
 +        return;
-+    if (familyReminder.accept(millis(), familyReminderContext(), packet.from, packet.id, visibleBeforeArrival)) {
-+        playFamilyAlert();
++    const auto context = familyReminderContext();
++    if (familyReminder.accept(millis(), context, packet.from, packet.id, visibleBeforeArrival)) {
++        playFamilyAlert(context.channelGeneration);
 +        setIntervalFromNow(0);
 +    }
 +}
@@ -1031,14 +1226,21 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
 +{
 +    const auto context = familyReminderContext();
 +    familyReminder.refresh(context);
-+    if (familySoundPlaying && !context.enabled)
++    if (familySoundPlaying && (!context.enabled || familySoundGeneration != context.channelGeneration ||
++                               graphics::PagerFamilyAlerts::getMode() != graphics::PagerFamilyAlerts::Mode::Sound)) {
++        // Latch cancellation, even if another configuration edit restores sound before the next audio poll.
++        familySoundGeneration = 0;
 +        setIntervalFromNow(0);
-+    else if (!familySoundPlaying && !familyReminder.pending())
++    } else if (!familySoundPlaying && !familyReminder.pending())
 +        setIntervalFromNow(INT32_MAX);
 +}
 +
-+void ExternalNotificationModule::playFamilyAlert()
++void ExternalNotificationModule::playFamilyAlert(uint32_t generation)
 +{
++    if (familySoundPlaying && generation != familySoundGeneration) {
++        audioThread->stop();
++        familySoundPlaying = false;
++    }
 +    switch (graphics::PagerFamilyAlerts::getMode()) {
 +    case graphics::PagerFamilyAlerts::Mode::Off:
 +        break;
@@ -1051,12 +1253,13 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
 +        if (audioThread && !familySoundPlaying) {
 +            audioThread->beginRttl(familyRingtone);
 +            familySoundPlaying = true;
++            familySoundGeneration = generation;
 +        }
 +        break;
-+    }
-+}
+     }
+ }
 +#endif
-+
+
  ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshPacket &mp)
  {
 +#ifdef PAGER_FAMILY_UI
@@ -1066,7 +1269,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
      // Trigger external notification if enabled and not muted; isSilenced is from temporary mute toggles
      if (moduleConfig.external_notification.enabled && !isSilenced) {
          if (!isFromUs(&mp)) {
-@@ -445,7 +582,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
+@@ -445,7 +631,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
 
                      if (moduleConfig.external_notification.use_i2s_as_buzzer) {
  #ifdef HAS_I2S
@@ -1075,7 +1278,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
  #endif
                      } else if (moduleConfig.external_notification.use_pwm) {
                          rtttl::begin(config.device.buzzer_gpio, rtttlConfig.ringtone);
-@@ -460,6 +597,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
+@@ -460,6 +646,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
      } else {
          LOG_INFO("External Notification Module Disabled or muted");
      }
@@ -1084,7 +1287,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..43581addc19e5b837ee27c2713da40a7
      return ProcessMessage::CONTINUE; // Let others look at this message also if they want
  }
 diff --git a/src/modules/ExternalNotificationModule.h b/src/modules/ExternalNotificationModule.h
-index 8781c1ca84a1d1cf7d44f5ec9ccd5814b08852e8..9aad5982adb65b217a51a333a8de37907565fa02 100644
+index 8781c1ca84a1d1cf7d44f5ec9ccd5814b08852e8..973f769ca8f4a15482895cb7be08e4c98e0359ad 100644
 --- a/src/modules/ExternalNotificationModule.h
 +++ b/src/modules/ExternalNotificationModule.h
 @@ -41,6 +41,10 @@ class rtttl
@@ -1107,7 +1310,7 @@ index 8781c1ca84a1d1cf7d44f5ec9ccd5814b08852e8..9aad5982adb65b217a51a333a8de3790
      bool getMute() { return isSilenced; }
  
      bool canBuzz();
-@@ -73,6 +77,12 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
+@@ -73,6 +77,13 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
  
      void stopNow();
  
@@ -1115,21 +1318,23 @@ index 8781c1ca84a1d1cf7d44f5ec9ccd5814b08852e8..9aad5982adb65b217a51a333a8de3790
 +    void notifyFamilyMessage(const meshtastic_MeshPacket &packet, bool visibleBeforeArrival);
 +    void familyMessagePainted(uint32_t sender, uint32_t packetId);
 +    void familyReminderSettingsChanged();
++    int32_t familyAlertSleepBudgetMs(uint32_t now);
 +#endif
 +
      void handleGetRingtone(const meshtastic_MeshPacket &req, meshtastic_AdminMessage *response);
      void handleSetRingtone(const char *from_msg);
  
-@@ -91,9 +101,17 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
+@@ -91,9 +102,18 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
  
      bool isSilenced = false;
  
 +#ifdef PAGER_FAMILY_UI
 +    bool familySoundPlaying = false;
++    uint32_t familySoundGeneration = 0;
 +    graphics::PagerFamilyReminder::Episode familyReminder;
 +
 +    graphics::PagerFamilyReminder::Context familyReminderContext() const;
-+    void playFamilyAlert();
++    void playFamilyAlert(uint32_t generation);
 +#endif
 +
      virtual AdminMessageHandleResult handleAdminMessageForModule(const meshtastic_MeshPacket &mp,
@@ -1459,10 +1664,10 @@ index 0000000000000000000000000000000000000000..6c9d75b6388e98d3e4324a9d1044159e
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94dd0f670cb
+index 0000000000000000000000000000000000000000..81f0b038f9948d8e00dd369db73dd5a21ef8fdcd
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.cpp
-@@ -0,0 +1,1230 @@
+@@ -0,0 +1,1235 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -1475,12 +1680,10 @@ index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94d
 +#include "graphics/TFTDisplay.h"
 +#include <algorithm>
 +#include <cstdio>
-+#include <new>
++#include <cstring>
++#include <iterator>
 +#include <string_view>
 +#include <utility>
-+#if defined(ARDUINO_ARCH_ESP32)
-+#include <esp_heap_caps.h>
-+#endif
 +
 +namespace graphics::PagerFamilyChatView
 +{
@@ -1499,7 +1702,8 @@ index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94d
 +constexpr char16_t firstEmote = 0x100;
 +
 +struct Ink {
-+    uint16_t rgb;
++    constexpr Ink(uint16_t color, bool lit) : panelWord(__builtin_bswap16(color)), mono(lit) {}
++    uint16_t panelWord;
 +    bool mono;
 +};
 +
@@ -1514,18 +1718,6 @@ index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94d
 +
 +const uint8_t *const medium = FONT_MEDIUM_LOCAL;
 +const uint8_t *const small = FONT_SMALL_LOCAL;
-+
-+uint16_t *colorBuffer()
-+{
-+    static uint16_t *const pixels =
-+#if defined(ARDUINO_ARCH_ESP32)
-+        static_cast<uint16_t *>(
-+            heap_caps_malloc(screenWidth * screenHeight * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-+#else
-+        new (std::nothrow) uint16_t[screenWidth * screenHeight];
-+#endif
-+    return pixels;
-+}
 +
 +const uint8_t *glyphFor(const uint8_t *font, char16_t character)
 +{
@@ -1581,9 +1773,23 @@ index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94d
 +        if (left >= right || top >= bottom)
 +            return;
 +        if (pixels) {
++            const unsigned count = static_cast<unsigned>(right - left);
++            const uint32_t pair = static_cast<uint32_t>(ink.panelWord) * 0x10001u;
++            const uint32_t block[] = {pair, pair, pair, pair};
++            constexpr unsigned blockPixels = 2 * std::size(block);
++            // The even row stride preserves start alignment. Use halfword stores for unaligned spans and tails.
++            auto *const column = pixels + left;
++            const bool aligned = reinterpret_cast<uintptr_t>(column) % alignof(uint32_t) == 0;
++            const unsigned bulk = aligned ? count - count % blockPixels : 0;
 +            for (int row = top; row < bottom; ++row) {
-+                auto *start = pixels + row * screenWidth + left;
-+                std::fill_n(start, right - left, ink.rgb);
++                auto *dst = column + row * screenWidth;
++                const auto *end = dst + bulk;
++                while (dst != end) {
++                    // memcpy preserves the uint16_t array's aliasing rules while allowing aligned word stores.
++                    std::memcpy(__builtin_assume_aligned(dst, alignof(uint32_t)), block, sizeof(block));
++                    dst += blockPixels;
++                }
++                std::fill_n(dst, count - bulk, ink.panelWord);
 +            }
 +        } else {
 +            display->setColor(ink.mono ? WHITE : BLACK);
@@ -1635,7 +1841,7 @@ index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94d
 +                        while (bits) {
 +                            const int py = row + __builtin_ctz(bits);
 +                            if (pixels)
-+                                pixels[py * screenWidth + px] = ink.rgb;
++                                pixels[py * screenWidth + px] = ink.panelWord;
 +                            else
 +                                display->setPixel(x + px, y + py);
 +                            bits &= bits - 1;
@@ -1663,7 +1869,7 @@ index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94d
 +        if (px < 0 || px >= screenWidth || py < clipTop || py >= clipBottom)
 +            return;
 +        if (pixels)
-+            pixels[py * screenWidth + px] = ink.rgb;
++            pixels[py * screenWidth + px] = ink.panelWord;
 +        else
 +            display->setPixel(x + px, y + py);
 +    }
@@ -1711,8 +1917,11 @@ index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94d
 +                const auto sourceRow = row * SIZE / size;
 +                for (int col = 0; col < count; ++col, ++target) {
 +                    const auto sample = pixelAt(sprite, sourceColumns[col], sourceRow);
-+                    if (sample.alpha)
-+                        *target = sample.alpha == 255 ? sample.rgb565 : blend565(sample.rgb565, *target, sample.alpha);
++                    if (sample.alpha) {
++                        const auto color = sample.alpha == 255 ? sample.rgb565
++                                                               : blend565(sample.rgb565, __builtin_bswap16(*target), sample.alpha);
++                        *target = __builtin_bswap16(color);
++                    }
 +                }
 +            }
 +        }
@@ -1943,7 +2152,7 @@ index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94d
 +void titleBar(Canvas &canvas, std::u16string_view title, bool verifiedPrivate = false)
 +{
 +    const auto *font = FONT_LARGE_LOCAL;
-+    canvas.fill(0, 0, screenWidth, headerHeight, bar);
++    canvas.fill(0, 0, screenWidth, headerHeight - 1, bar);
 +    canvas.fill(0, headerHeight - 1, screenWidth, 1, line);
 +    canvas.text(margin, (headerHeight - font[1]) / 2, title, font, foreground);
 +    if (verifiedPrivate)
@@ -1977,7 +2186,7 @@ index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94d
 +
 +void footer(Canvas &canvas)
 +{
-+    canvas.fill(0, footerTop, screenWidth, screenHeight - footerTop, bar);
++    canvas.fill(0, footerTop + 1, screenWidth, screenHeight - footerTop - 1, bar);
 +    canvas.fill(0, footerTop, screenWidth, 1, line);
 +}
 +
@@ -2635,7 +2844,8 @@ index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94d
 +int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
 +{
 +    const bool fullScreen = x == 0 && y == 0 && display->getWidth() == screenWidth && display->getHeight() == screenHeight;
-+    auto *pixels = fullScreen && !frame.showStockOverlay ? colorBuffer() : nullptr;
++    auto *tft = static_cast<TFTDisplay *>(display);
++    auto *pixels = fullScreen && !frame.showStockOverlay ? tft->familyDrawBuffer() : nullptr;
 +    Canvas canvas(display, pixels, x, y);
 +    // Every page draws an opaque title. Setup leaves the footer area as background.
 +    const int clearBottom = frame.page == Page::Setup ? screenHeight : footerTop;
@@ -2684,7 +2894,7 @@ index 0000000000000000000000000000000000000000..216d8c567e1c45fcd964aff6f053b94d
 +    }
 +    paintBattery(canvas, frame.batteryPercent, frame.charging);
 +    if (pixels)
-+        static_cast<TFTDisplay *>(display)->setFamilyFrame(pixels);
++        tft->finishFamilyFrame();
 +    else
 +        display->setColor(WHITE);
 +    return maxScroll;
@@ -2798,10 +3008,10 @@ index 0000000000000000000000000000000000000000..cbaba551e586534a398cc0a162709ee6
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..3e401813d1c322189d681b9bc48260522cb68a5a
+index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66c6725615
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,1031 @@
+@@ -0,0 +1,1030 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -3169,10 +3379,10 @@ index 0000000000000000000000000000000000000000..3e401813d1c322189d681b9bc4826052
 +    return result;
 +}
 +
-+void loadLocations(LocationRows &locations, bool homeSaved)
++void loadLocations(LocationRows &locations, bool homeSaved, const FamilyGpsSnapshot &sample)
 +{
 +    std::array<PagerFamilyLocation::FamilyMember, PagerFamilyChatView::FIND_VISIBLE_ROWS> members;
-+    locations.window = PagerFamilyLocation::listWindow(members.data(), findVisibleRows(homeSaved), view.locationOffset);
++    locations.window = PagerFamilyLocation::listWindow(members.data(), findVisibleRows(homeSaved), view.locationOffset, sample);
 +    for (size_t i = 0; i < locations.window.count; ++i) {
 +        const auto &member = members[i];
 +        const bool staleOrUntimed = member.stale || member.ageSeconds == UINT32_MAX;
@@ -3717,14 +3927,15 @@ index 0000000000000000000000000000000000000000..3e401813d1c322189d681b9bc4826052
 +
 +    const auto page = channelAvailable() ? view.page : Page::Setup;
 +    const auto presets = page == Page::Quick ? loadPresets() : std::vector<std::string>();
-+    const auto home = isHomePage(page) || page == Page::FindFamily ? PagerFamilyHome::view() : PagerFamilyHome::Status{};
-+    const auto homeDistance = home.hasDistance ? formatDistance(home.distanceMeters, home.direction) : std::string();
++    const bool showNavigation = isHomePage(page) || page == Page::FindFamily;
++    const auto gps = showNavigation ? getFamilyGpsSnapshot() : FamilyGpsSnapshot{};
++    const auto home = showNavigation ? PagerFamilyHome::view(gps) : PagerFamilyHome::Status{};
 +    std::optional<LocationRows> locations;
 +    if (page == Page::Quick)
 +        view.presetIndex = std::clamp(view.presetIndex, 0, std::max(0, static_cast<int>(presets.size()) - 1));
 +    if (page == Page::FindFamily) {
 +        locations.emplace();
-+        loadLocations(*locations, home.saved);
++        loadLocations(*locations, home.saved, gps);
 +        view.maximumLocationOffset = static_cast<int>(locations->window.total - locations->window.count);
 +        view.locationOffset = static_cast<int>(locations->window.offset);
 +    }
@@ -3739,8 +3950,6 @@ index 0000000000000000000000000000000000000000..3e401813d1c322189d681b9bc4826052
 +    uint32_t gpsFixAgeMs = UINT32_MAX;
 +    const auto location = isLocationPreparation(page) ? locationStatus(PagerFamilyLocation::preview(familyChannel, &gpsFixAgeMs))
 +                                                      : LocationStatus::Off;
-+    const auto receiveStatus = locations && locations->window.total == 0 ? PagerFamilyLocation::receiveStatus()
-+                                                                         : PagerFamilyLocation::ReceiveStatus::Waiting;
 +    const bool fullFrame = x == 0 && y == 0;
 +    const bool trackReadVisibility = fullFrame && chatIsExposed();
 +    if (fullFrame)
@@ -3764,14 +3973,14 @@ index 0000000000000000000000000000000000000000..3e401813d1c322189d681b9bc4826052
 +                                         locations ? &*locations : nullptr,
 +                                         locations && locations->window.ownFresh,
 +                                         gpsFixAgeMs,
-+                                         page != Page::FindFamily || PagerFamilyLocation::receiveTimeReady(),
-+                                         receiveStatus,
++                                         !locations || locations->window.timeReady,
++                                         locations ? locations->window.receiveStatus : PagerFamilyLocation::ReceiveStatus::Waiting,
 +                                         view.emojiPage,
 +                                         view.emojiFull,
 +                                         trackReadVisibility,
 +                                         page == Page::Chat && channelAvailable(),
 +                                         home,
-+                                         homeDistance,
++                                         home.hasDistance ? formatDistance(home.distanceMeters, home.direction) : std::string(),
 +                                         view.homeAction,
 +                                         view.homeIssue,
 +                                         true};
@@ -3888,10 +4097,10 @@ index a1a9f2c5694897f074ef303882566668e199d2df..85a839bd493e3d63599222283519b5e4
              }
 diff --git a/src/gps/FamilyGpsFix.h b/src/gps/FamilyGpsFix.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..1401f3fb17bb18e5ff949a91bc55a466053cfea6
+index 0000000000000000000000000000000000000000..037546dd8ecb0e6e7df402ac279fcee08358e97c
 --- /dev/null
 +++ b/src/gps/FamilyGpsFix.h
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,154 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -3902,6 +4111,18 @@ index 0000000000000000000000000000000000000000..1401f3fb17bb18e5ff949a91bc55a466
 +enum class FamilyGpsAvailability { Disabled, Searching, Ready };
 +
 +inline constexpr uint32_t FAMILY_GPS_NO_SAMPLE_AGE_MS = std::numeric_limits<uint32_t>::max();
++
++struct FamilyGpsSnapshot {
++    FamilyGpsAvailability availability = FamilyGpsAvailability::Disabled;
++    uint32_t ageMs = FAMILY_GPS_NO_SAMPLE_AGE_MS;
++    uint32_t nowUtc = 0;
++    int32_t latitudeI = 0;
++    int32_t longitudeI = 0;
++    uint32_t sampleUtc = 0;
++    bool stale = false;
++};
++
++FamilyGpsSnapshot getFamilyGpsSnapshot();
 +
 +// TinyGPSPlus's fix flag is sticky in the pinned fork. Check the actual RMC fields independently.
 +class FamilyRmcStatus
@@ -4002,17 +4223,19 @@ index 0000000000000000000000000000000000000000..1401f3fb17bb18e5ff949a91bc55a466
 +        return valid && age <= MAX_AGE_MS ? FamilyGpsAvailability::Ready : FamilyGpsAvailability::Searching;
 +    }
 +
-+    bool get(uint64_t nowMs, bool enabled, int32_t &latitudeI, int32_t &longitudeI, uint32_t &unixTime, bool *stale) const
++    FamilyGpsSnapshot snapshot(uint64_t nowMs, bool enabled) const
 +    {
-+        const bool fresh = availability(nowMs, enabled) == FamilyGpsAvailability::Ready;
-+        if (stale)
-+            *stale = utc != 0 && !fresh;
-+        if (!fresh)
-+            return false;
-+        latitudeI = latitude;
-+        longitudeI = longitude;
-+        unixTime = utc;
-+        return true;
++        FamilyGpsSnapshot sample;
++        sample.availability = availability(nowMs, enabled, &sample.ageMs);
++        sample.nowUtc = time(nowMs);
++        if (sample.availability == FamilyGpsAvailability::Ready) {
++            sample.latitudeI = latitude;
++            sample.longitudeI = longitude;
++            sample.sampleUtc = utc;
++        } else {
++            sample.stale = utc != 0;
++        }
++        return sample;
 +    }
 +
 +    uint32_t time(uint64_t nowMs) const
@@ -4033,7 +4256,7 @@ index 0000000000000000000000000000000000000000..1401f3fb17bb18e5ff949a91bc55a466
 +
 +#endif
 diff --git a/src/gps/GPS.cpp b/src/gps/GPS.cpp
-index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f46d6421d7 100644
+index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577c37b1cc0 100644
 --- a/src/gps/GPS.cpp
 +++ b/src/gps/GPS.cpp
 @@ -2,6 +2,10 @@
@@ -4059,7 +4282,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
  #ifdef ARCH_PORTDUINO
  #include "PortduinoGlue.h"
  #include "meshUtils.h"
-@@ -54,6 +63,61 @@ HardwareSerial *GPS::_serial_gps = nullptr;
+@@ -54,6 +63,47 @@ HardwareSerial *GPS::_serial_gps = nullptr;
  
  std::unique_ptr<GPS> gps = nullptr;
  
@@ -4074,26 +4297,12 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
 +    return config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED;
 +}
 +
-+bool getFamilyGpsFix(int32_t &latitudeI, int32_t &longitudeI, uint32_t &unixTime, bool *stale)
++FamilyGpsSnapshot getFamilyGpsSnapshot()
 +{
-+    if (!gps) {
-+        if (stale)
-+            *stale = false;
-+        return false;
-+    }
++    if (!gps)
++        return {};
 +    concurrency::LockGuard guard(&gps->familyFixLock);
-+    return gps->familyFix.get(familyGpsMonotonicMs(), familyGpsEnabled(), latitudeI, longitudeI, unixTime, stale);
-+}
-+
-+FamilyGpsAvailability getFamilyGpsAvailability(uint32_t *ageMs)
-+{
-+    if (!gps) {
-+        if (ageMs)
-+            *ageMs = FAMILY_GPS_NO_SAMPLE_AGE_MS;
-+        return FamilyGpsAvailability::Disabled;
-+    }
-+    concurrency::LockGuard guard(&gps->familyFixLock);
-+    return gps->familyFix.availability(familyGpsMonotonicMs(), familyGpsEnabled(), ageMs);
++    return gps->familyFix.snapshot(familyGpsMonotonicMs(), familyGpsEnabled());
 +}
 +
 +uint32_t getFamilyGpsTime()
@@ -4121,7 +4330,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
  static GPSUpdateScheduling scheduling;
  
  /// Multiple GPS instances might use the same serial port (in sequence), but we can
-@@ -1081,14 +1145,23 @@ void GPS::publishUpdate()
+@@ -1081,14 +1131,23 @@ void GPS::publishUpdate()
          // Notify any status instances that are observing us
          const meshtastic::GPSStatus status = meshtastic::GPSStatus(hasValidLocation, isConnected(), isPowerSaving(), p);
          newStatus.notifyObservers(&status);
@@ -4145,7 +4354,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
      if (!GPSInitFinished) {
          if (!_serial_gps || config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT) {
              LOG_INFO("GPS set to not-present. Skip probe");
-@@ -1134,7 +1207,11 @@ int32_t GPS::runOnce()
+@@ -1134,7 +1193,11 @@ int32_t GPS::runOnce()
      }
  
      // If we're due for an update, wake the GPS
@@ -4158,7 +4367,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
          up();
  
      // quality of the previous fix. We set it to 0 when we go down, so it's a way
-@@ -1158,7 +1235,7 @@ int32_t GPS::runOnce()
+@@ -1158,7 +1221,7 @@ int32_t GPS::runOnce()
                  LOG_DEBUG("hasValidLocation RISING EDGE");
              }
  #endif
@@ -4167,7 +4376,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
                  hasValidLocation = true;
                  shouldPublish = true;
              } else if (!hasValidLocation || prev_fixQual == 0 || (fixHoldEnds + GPS_THREAD_INTERVAL) < millis()) {
-@@ -1174,7 +1251,7 @@ int32_t GPS::runOnce()
+@@ -1174,7 +1237,7 @@ int32_t GPS::runOnce()
              }
          }
  
@@ -4176,7 +4385,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
          if (tooLong && !gotLoc) {
              LOG_WARN("Couldn't publish a valid location: didn't get a GPS lock in time");
              // we didn't get a location during this ack window, therefore declare loss of lock
-@@ -1189,7 +1266,7 @@ int32_t GPS::runOnce()
+@@ -1189,7 +1252,7 @@ int32_t GPS::runOnce()
          }
  
          // Hold has expired , Search time has expired, we got a time only, or we never needed to hold.
@@ -4185,7 +4394,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
          if (shouldPublish || tooLong || holdExpired) {
              if (gotTime && hasValidLocation) {
                  shouldPublish = true;
-@@ -1212,7 +1289,7 @@ int32_t GPS::runOnce()
+@@ -1212,7 +1275,7 @@ int32_t GPS::runOnce()
      }
      // ===================== end GPS_ACTIVE state ========================
  
@@ -4194,7 +4403,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
          return disable(); // This should trigger when we have a fixed position, and get that first position
  
      // 9600bps is approx 1 byte per msec, so considering our buffer size we never need to wake more often than 200ms
-@@ -1533,9 +1610,12 @@ GnssModel_t GPS::getProbeResponse(unsigned long timeout, const std::vector<ChipI
+@@ -1533,9 +1596,12 @@ GnssModel_t GPS::getProbeResponse(unsigned long timeout, const std::vector<ChipI
  
  std::unique_ptr<GPS> GPS::createGps()
  {
@@ -4208,7 +4417,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
  
  #if defined(GPS_RX_PIN)
      if (!_rx_gpio)
-@@ -1545,6 +1625,8 @@ std::unique_ptr<GPS> GPS::createGps()
+@@ -1545,6 +1611,8 @@ std::unique_ptr<GPS> GPS::createGps()
      if (!_tx_gpio)
          _tx_gpio = GPS_TX_PIN;
  #endif
@@ -4217,7 +4426,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
  #if defined(PIN_GPS_EN)
      if (!_en_gpio)
          _en_gpio = PIN_GPS_EN;
-@@ -1651,6 +1733,58 @@ static int32_t toDegInt(RawDegrees d)
+@@ -1651,6 +1719,58 @@ static int32_t toDegInt(RawDegrees d)
      return r;
  }
  
@@ -4276,7 +4485,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
  /**
   * Perform any processing that should be done only while the GPS is awake and looking for a fix.
   * Override this method to check for new locations
-@@ -1696,6 +1830,13 @@ The Unix epoch (or Unix time or POSIX time or Unix timestamp) is the number of s
+@@ -1696,6 +1816,13 @@ The Unix epoch (or Unix time or POSIX time or Unix timestamp) is the number of s
   */
  bool GPS::lookForLocation()
  {
@@ -4290,7 +4499,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
      // By default, TinyGPS++ does not parse GPGSA lines, which give us
      //   the 2D/3D fixType (see NMEAGPS.h)
      // At a minimum, use the fixQuality indicator in GPGGA (FIXME?)
-@@ -1825,6 +1966,7 @@ bool GPS::lookForLocation()
+@@ -1825,6 +1952,7 @@ bool GPS::lookForLocation()
      }
  
      return true;
@@ -4298,7 +4507,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
  }
  
  bool GPS::hasLock()
-@@ -1870,7 +2012,15 @@ bool GPS::whileActive()
+@@ -1870,7 +1998,15 @@ bool GPS::whileActive()
  #ifdef GPS_DEBUG
          debugmsg += vformat("%c", (c >= 32 && c <= 126) ? c : '.');
  #endif
@@ -4315,7 +4524,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
          if (charsInBuf > sizeof(UBXscratch) - 10 || c == '\r') {
              if (strnstr((char *)UBXscratch, "$GPTXT,01,01,02,u-blox ag - www.u-blox.com*50", charsInBuf)) {
                  rebootsSeen++;
-@@ -1901,6 +2051,13 @@ void GPS::enable()
+@@ -1901,6 +2037,13 @@ void GPS::enable()
  
  int32_t GPS::disable()
  {
@@ -4330,10 +4539,10 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3aeb6cf6e06bbf3b755d5e21cc5910f4
      setInterval(INT32_MAX);
      setPowerState(GPS_OFF);
 diff --git a/src/gps/GPS.h b/src/gps/GPS.h
-index 6da558b81c5858d3d5457a2d2a826979806baf2d..3bc5eccaebc7056ef72241d3a2ce3715b5255842 100644
+index 6da558b81c5858d3d5457a2d2a826979806baf2d..ebfd0de0d38396d035102369becfb2291c94a64e 100644
 --- a/src/gps/GPS.h
 +++ b/src/gps/GPS.h
-@@ -13,6 +13,18 @@
+@@ -13,6 +13,15 @@
  #include "input/UpDownInterruptImpl1.h"
  #include "modules/PositionModule.h"
  
@@ -4342,9 +4551,6 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..3bc5eccaebc7056ef72241d3a2ce3715
 +#include "gps/FamilyGpsFix.h"
 +#include <atomic>
 +
-+bool getFamilyGpsFix(int32_t &latitudeI, int32_t &longitudeI, uint32_t &unixTime, bool *stale = nullptr);
-+// Returns the age of the last accepted sample, or FAMILY_GPS_NO_SAMPLE_AGE_MS before the first fix.
-+FamilyGpsAvailability getFamilyGpsAvailability(uint32_t *ageMs = nullptr);
 +uint32_t getFamilyGpsTime();
 +void setFamilyGpsTracking(bool tracking);
 +#endif
@@ -4352,7 +4558,7 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..3bc5eccaebc7056ef72241d3a2ce3715
  // Allow defining the polarity of the ENABLE output.  default is active high
  #ifndef GPS_EN_ACTIVE
  #define GPS_EN_ACTIVE 1
-@@ -131,6 +143,22 @@ class GPS : private concurrency::OSThread
+@@ -131,6 +140,21 @@ class GPS : private concurrency::OSThread
    private:
      GPS() : concurrency::OSThread("GPS") {}
  
@@ -4366,8 +4572,7 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..3bc5eccaebc7056ef72241d3a2ce3715
 +    bool familyFixUpdated = false;
 +    bool familyTracking = false;
 +
-+    friend bool getFamilyGpsFix(int32_t &, int32_t &, uint32_t &, bool *);
-+    friend FamilyGpsAvailability getFamilyGpsAvailability(uint32_t *);
++    friend FamilyGpsSnapshot getFamilyGpsSnapshot();
 +    friend uint32_t getFamilyGpsTime();
 +    friend void setFamilyGpsTracking(bool);
 +#endif
@@ -4377,10 +4582,10 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..3bc5eccaebc7056ef72241d3a2ce3715
  
 diff --git a/src/graphics/PagerFamilyLocation.cpp b/src/graphics/PagerFamilyLocation.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..2b833103d15ac3fc190832f827c3887ded78841c
+index 0000000000000000000000000000000000000000..615a44cc02d821332add44e8fd266b7024858e03
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.cpp
-@@ -0,0 +1,547 @@
+@@ -0,0 +1,539 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -4579,14 +4784,14 @@ index 0000000000000000000000000000000000000000..2b833103d15ac3fc190832f827c3887d
 +    return {getFamilyGpsTime(), monotonicMs()};
 +}
 +
-+ShareStatus ownFix(Data::Position &position, uint32_t *ageMs = nullptr)
++ShareStatus ownFix(const FamilyGpsSnapshot &sample, Data::Position &position)
 +{
-+    if (getFamilyGpsAvailability(ageMs) == FamilyGpsAvailability::Disabled)
++    if (sample.availability == FamilyGpsAvailability::Disabled)
 +        return ShareStatus::GpsDisabled;
-+    bool stale = false;
-+    if (!getFamilyGpsFix(position.latitudeI, position.longitudeI, position.sampleUtc, &stale))
-+        return stale ? ShareStatus::Stale : ShareStatus::NoFix;
-+    return Data::isFresh(position, getFamilyGpsTime()) ? ShareStatus::Ready : ShareStatus::Stale;
++    if (sample.availability != FamilyGpsAvailability::Ready)
++        return sample.stale ? ShareStatus::Stale : ShareStatus::NoFix;
++    position = {sample.latitudeI, sample.longitudeI, sample.sampleUtc};
++    return Data::isFresh(position, sample.nowUtc) ? ShareStatus::Ready : ShareStatus::Stale;
 +}
 +
 +void writeWord(uint8_t *destination, uint32_t value)
@@ -4671,7 +4876,10 @@ index 0000000000000000000000000000000000000000..2b833103d15ac3fc190832f827c3887d
 +    if (!syncChannel() || !allowedToSend(channel))
 +        return ShareStatus::Blocked;
 +    Data::Position position;
-+    return ownFix(position, ageMs);
++    const auto sample = getFamilyGpsSnapshot();
++    if (ageMs)
++        *ageMs = sample.ageMs;
++    return ownFix(sample, position);
 +}
 +
 +uint64_t shareScope(int channel)
@@ -4699,7 +4907,7 @@ index 0000000000000000000000000000000000000000..2b833103d15ac3fc190832f827c3887d
 +    }
 +
 +    Data::Position position;
-+    const auto status = ownFix(position);
++    const auto status = ownFix(getFamilyGpsSnapshot(), position);
 +    if (status != ShareStatus::Ready)
 +        return status;
 +    if (!router)
@@ -4778,22 +4986,6 @@ index 0000000000000000000000000000000000000000..2b833103d15ac3fc190832f827c3887d
 +    setFamilyGpsTracking(finding);
 +}
 +
-+bool receiveTimeReady()
-+{
-+    return getFamilyGpsTime() != 0;
-+}
-+
-+ReceiveStatus receiveStatus()
-+{
-+    const bool timeReady = receiveTimeReady();
-+    concurrency::LockGuard guard(&stateLock());
-+    if (!syncChannel())
-+        return ReceiveStatus::Blocked;
-+    if (lastReceiveStatus == ReceiveStatus::Waiting || lastReceiveStatus == ReceiveStatus::TimeRequired)
-+        return timeReady ? ReceiveStatus::Waiting : ReceiveStatus::TimeRequired;
-+    return lastReceiveStatus;
-+}
-+
 +size_t list(FamilyMember *members, size_t capacity, bool &ownFresh)
 +{
 +    const auto page = listWindow(members, capacity, 0);
@@ -4801,13 +4993,13 @@ index 0000000000000000000000000000000000000000..2b833103d15ac3fc190832f827c3887d
 +    return page.count;
 +}
 +
-+MemberWindow listWindow(FamilyMember *members, size_t capacity, size_t requestedOffset)
++MemberWindow listWindow(FamilyMember *members, size_t capacity, size_t requestedOffset, const FamilyGpsSnapshot &sample)
 +{
 +    Data::Position position;
-+    const bool ownFresh = ownFix(position) == ShareStatus::Ready;
-+    const auto now = clock();
++    const bool ownFresh = ownFix(sample, position) == ShareStatus::Ready;
 +    concurrency::LockGuard guard(&stateLock());
-+    syncChannel();
++    const Data::Clock now{sample.nowUtc, monotonicMs()};
++    const bool privateFamily = syncChannel() != 0;
 +    if (cache.finishDeferred(now))
 +        lastReceiveStatus = ReceiveStatus::TimestampRejected;
 +
@@ -4820,7 +5012,7 @@ index 0000000000000000000000000000000000000000..2b833103d15ac3fc190832f827c3887d
 +
 +    const auto count = std::min(total, capacity);
 +    const auto offset = std::min(requestedOffset, total - count);
-+    const auto origin = count && ownFresh && Data::isFresh(position, now.utc)
++    const auto origin = count && ownFresh
 +                            ? Data::NavigationOrigin({position.latitudeI, position.longitudeI})
 +                            : Data::NavigationOrigin{};
 +    for (size_t i = 0; i < count; ++i) {
@@ -4829,7 +5021,12 @@ index 0000000000000000000000000000000000000000..2b833103d15ac3fc190832f827c3887d
 +        members[i] = {entry.sender, view.ageSeconds, view.stale, view.hasDistance, view.distanceMeters, view.direction,
 +                      view.reportAgeSeconds};
 +    }
-+    return {total, offset, count, ownFresh};
++    auto status = lastReceiveStatus;
++    if (!privateFamily)
++        status = ReceiveStatus::Blocked;
++    else if (status == ReceiveStatus::Waiting || status == ReceiveStatus::TimeRequired)
++        status = now.utc ? ReceiveStatus::Waiting : ReceiveStatus::TimeRequired;
++    return {total, offset, count, ownFresh, now.utc != 0, total ? ReceiveStatus::Waiting : status};
 +}
 +
 +bool isPosition(const meshtastic_MeshPacket &packet)
@@ -4885,7 +5082,6 @@ index 0000000000000000000000000000000000000000..2b833103d15ac3fc190832f827c3887d
 +
 +void receive(const meshtastic_MeshPacket &packet)
 +{
-+    const auto now = clock();
 +    concurrency::LockGuard guard(&stateLock());
 +    if (!syncChannel() || isFromUs(&packet) || !packet.from || packet.from == NODENUM_BROADCAST || !packet.id ||
 +        packet.pki_encrypted || packet.via_mqtt ||
@@ -4894,12 +5090,13 @@ index 0000000000000000000000000000000000000000..2b833103d15ac3fc190832f827c3887d
 +    const bool stockPosition = isPosition(packet);
 +    if (packet.to != NODENUM_BROADCAST && !(stockPosition && isToUs(&packet)))
 +        return;
++    const auto now = clock();
 +    cache.finishDeferred(now);
 +    Data::Position position;
 +    if (stockPosition) {
 +        const auto result = PagerFamilyStockPosition::decode(packet, position);
 +        if (result == PagerFamilyStockPosition::DecodeResult::Untimed) {
-+            cache.acceptUntimed(packet.from, position, now.monotonicMs);
++            cache.acceptUntimed(packet.from, packet.id, position, now.monotonicMs);
 +            lastReceiveStatus = ReceiveStatus::Waiting;
 +            return;
 +        }
@@ -4930,12 +5127,15 @@ index 0000000000000000000000000000000000000000..2b833103d15ac3fc190832f827c3887d
 +#endif
 diff --git a/src/graphics/PagerFamilyLocation.h b/src/graphics/PagerFamilyLocation.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..8356edc67008aadab1e5d850035c942c29415e36
+index 0000000000000000000000000000000000000000..5772229dca2b7275ff955d60406ef820c8afa448
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,60 @@
 +#pragma once
 +
++#ifdef PAGER_FAMILY_UI
++
++#include "gps/FamilyGpsFix.h"
 +#include <cstddef>
 +#include <cstdint>
 +
@@ -4963,6 +5163,8 @@ index 0000000000000000000000000000000000000000..8356edc67008aadab1e5d850035c942c
 +    size_t offset;
 +    size_t count;
 +    bool ownFresh;
++    bool timeReady;
++    ReceiveStatus receiveStatus;
 +};
 +
 +bool shareEnabled();
@@ -4972,10 +5174,9 @@ index 0000000000000000000000000000000000000000..8356edc67008aadab1e5d850035c942c
 +ShareStatus shareAfterText(int channel, uint64_t scope, uint32_t textId);
 +ShareStatus transmissionStatus(uint32_t textId);
 +void setFinding(bool finding);
-+bool receiveTimeReady();
-+ReceiveStatus receiveStatus();
 +size_t list(FamilyMember *members, size_t capacity, bool &ownFresh);
-+MemberWindow listWindow(FamilyMember *members, size_t capacity, size_t requestedOffset);
++MemberWindow listWindow(FamilyMember *members, size_t capacity, size_t requestedOffset,
++                        const FamilyGpsSnapshot &sample = getFamilyGpsSnapshot());
 +
 +// These hooks are only for the local LoRa router. Never deliver these records to generic modules.
 +bool isPosition(const _meshtastic_MeshPacket &packet);
@@ -4988,12 +5189,14 @@ index 0000000000000000000000000000000000000000..8356edc67008aadab1e5d850035c942c
 +void channelChanged();
 +
 +} // namespace graphics::PagerFamilyLocation
++
++#endif
 diff --git a/src/graphics/PagerFamilyLocationData.cpp b/src/graphics/PagerFamilyLocationData.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..e24ca49d7dee8cc74b6e5d75ef6aa7b8edb096fa
+index 0000000000000000000000000000000000000000..174dfbac02fb2893a2a47110e887164f8adc3175
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocationData.cpp
-@@ -0,0 +1,283 @@
+@@ -0,0 +1,285 @@
 +#include "graphics/PagerFamilyLocationData.h"
 +#include <algorithm>
 +#include <cmath>
@@ -5183,23 +5386,25 @@ index 0000000000000000000000000000000000000000..e24ca49d7dee8cc74b6e5d75ef6aa7b8
 +            evictedSampleFloor = std::max(evictedSampleFloor, slot->lastTimedSampleUtc);
 +        }
 +    }
-+    *slot = {sender, position, now.monotonicMs, age, position.sampleUtc, false};
++    // A late copy of the last untimed report must not overwrite this newer, timestamped fix.
++    const auto lastUntimedId = slot->sender == sender ? slot->lastUntimedPacketId : 0;
++    *slot = {sender, position, now.monotonicMs, age, position.sampleUtc, lastUntimedId};
 +    return true;
 +}
 +
-+bool Cache::acceptUntimed(uint32_t sender, const Position &position, uint64_t receivedMs)
++bool Cache::acceptUntimed(uint32_t sender, uint32_t packetId, const Position &position, uint64_t receivedMs)
 +{
-+    if (!scope || !sender || sender == std::numeric_limits<uint32_t>::max() || position.sampleUtc ||
++    if (!scope || !sender || sender == std::numeric_limits<uint32_t>::max() || !packetId || position.sampleUtc ||
 +        !validCoordinates({position.latitudeI, position.longitudeI}))
 +        return false;
 +
 +    auto *slot = find(sender);
 +    if (!slot)
 +        slot = find(0);
-+    if (!slot || receivedMs < slot->receivedMs)
++    if (!slot || packetId == slot->lastUntimedPacketId || receivedMs < slot->receivedMs)
 +        return false;
 +
-+    *slot = {sender, position, receivedMs, UNKNOWN_AGE_SECONDS, slot->lastTimedSampleUtc, true};
++    *slot = {sender, position, receivedMs, UNKNOWN_AGE_SECONDS, slot->lastTimedSampleUtc, packetId};
 +    return true;
 +}
 +
@@ -5213,9 +5418,9 @@ index 0000000000000000000000000000000000000000..e24ca49d7dee8cc74b6e5d75ef6aa7b8
 +    if (!slot)
 +        slot = find(0);
 +    // Keep the accepted report visible until a replacement can be verified.
-+    if (!slot || slot->lastTimedSampleUtc || slot->hasUntimedPosition || position.sampleUtc <= slot->position.sampleUtc)
++    if (!slot || slot->lastTimedSampleUtc || slot->lastUntimedPacketId || position.sampleUtc <= slot->position.sampleUtc)
 +        return;
-+    *slot = {sender, position, receivedMs, UNKNOWN_AGE_SECONDS, 0, false};
++    *slot = {sender, position, receivedMs, UNKNOWN_AGE_SECONDS, 0, 0};
 +    hasDeferred = true;
 +}
 +
@@ -5264,7 +5469,7 @@ index 0000000000000000000000000000000000000000..e24ca49d7dee8cc74b6e5d75ef6aa7b8
 +    view.ageSeconds = elapsedAge(entry, now);
 +    view.stale = view.ageSeconds >= FRESH_SECONDS;
 +    if (!entry.sender || now.monotonicMs < entry.receivedMs ||
-+        (view.ageSeconds == UNKNOWN_AGE_SECONDS && !entry.hasUntimedPosition))
++        (view.ageSeconds == UNKNOWN_AGE_SECONDS && (entry.position.sampleUtc || !entry.lastUntimedPacketId)))
 +        return view;
 +
 +    const uint64_t elapsed = (now.monotonicMs - entry.receivedMs) / 1000;
@@ -5279,7 +5484,7 @@ index 0000000000000000000000000000000000000000..e24ca49d7dee8cc74b6e5d75ef6aa7b8
 +} // namespace graphics::PagerFamilyLocationData
 diff --git a/src/graphics/PagerFamilyLocationData.h b/src/graphics/PagerFamilyLocationData.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..1238d5596e3d20bc53d6fd6cfa09a458745cf4e9
+index 0000000000000000000000000000000000000000..2a3eaeffd9f0c4cdcee849bd92991b1dab3297f2
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocationData.h
 @@ -0,0 +1,101 @@
@@ -5349,7 +5554,7 @@ index 0000000000000000000000000000000000000000..1238d5596e3d20bc53d6fd6cfa09a458
 +    uint64_t receivedMs = 0;
 +    uint32_t ageAtReceipt = 0;
 +    uint32_t lastTimedSampleUtc = 0;
-+    bool hasUntimedPosition = false;
++    uint32_t lastUntimedPacketId = 0;
 +};
 +
 +struct View {
@@ -5366,7 +5571,7 @@ index 0000000000000000000000000000000000000000..1238d5596e3d20bc53d6fd6cfa09a458
 +  public:
 +    void setScope(uint64_t token);
 +    bool accept(uint32_t sender, const Position &position, Clock now);
-+    bool acceptUntimed(uint32_t sender, const Position &position, uint64_t receivedMs);
++    bool acceptUntimed(uint32_t sender, uint32_t packetId, const Position &position, uint64_t receivedMs);
 +    void defer(uint32_t sender, const Position &position, uint64_t receivedMs);
 +    bool finishDeferred(Clock now);
 +    const std::array<Entry, MAX_LOCATIONS> &entries() const { return locations; }
@@ -6780,28 +6985,31 @@ index 0000000000000000000000000000000000000000..17343e8dcab8b9904536d03fa76e0056
 +
 +#endif
 diff --git a/src/input/TLoraPagerKeyboard.cpp b/src/input/TLoraPagerKeyboard.cpp
-index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..ba376f3e5f7cf2c2f07a3206ad16bd36e9ce7a3a 100644
+index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..9107c1b9e2c932b955e26222ea6a5ed4aa0bc0c9 100644
 --- a/src/input/TLoraPagerKeyboard.cpp
 +++ b/src/input/TLoraPagerKeyboard.cpp
-@@ -2,6 +2,12 @@
+@@ -2,6 +2,13 @@
  
  #include "TLoraPagerKeyboard.h"
  #include "main.h"
++#include "input/InputBroker.h"
++#include "input/kbI2cBase.h"
 +#ifdef PAGER_FAMILY_UI
 +#include "graphics/PagerFamilyReminder.h"
 +#include "graphics/PagerFamilyUI.h"
-+#include "input/InputBroker.h"
 +#include "input/PagerSelectPress.h"
 +#endif
  
  #ifndef LEDC_BACKLIGHT_CHANNEL
  #define LEDC_BACKLIGHT_CHANNEL 4
-@@ -19,54 +25,54 @@
- #define _TCA8418_ROWS 4
- #define _TCA8418_NUM_KEYS 31
+@@ -17,56 +24,55 @@
 
--#define _TCA8418_MULTI_TAP_THRESHOLD 1500
+ #define _TCA8418_COLS 10
+ #define _TCA8418_ROWS 4
+-#define _TCA8418_NUM_KEYS 31
 -
+-#define _TCA8418_MULTI_TAP_THRESHOLD 1500
+
  using Key = TCA8418KeyboardBase::TCA8418Key;
 
 +constexpr uint32_t modifierTimeoutMs = 1500;
@@ -6810,9 +7018,9 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..ba376f3e5f7cf2c2f07a3206ad16bd36
  constexpr uint8_t modifierSymKey = 21 - 1;
  constexpr uint8_t modifierSym = 0b0010;
 +constexpr uint8_t keyboardFifoCapacity = 10;
-+#ifdef PAGER_FAMILY_UI
-+constexpr uint8_t enterKey = 20;
 +constexpr uint8_t spaceKey = 31;
++constexpr uint8_t enterKey = 20;
++#ifdef PAGER_FAMILY_UI
 +constexpr uint32_t spaceHoldMs = 600;
 +#endif
  
@@ -6851,62 +7059,108 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..ba376f3e5f7cf2c2f07a3206ad16bd36
 -                                                               {0x00, 0x00, 0x00},
 -                                                               {Key::BSP, 0x00, Key::ESC},
 -                                                               {' ', 0x00, Key::BL_TOGGLE}};
-+static constexpr uint8_t keyMap[_TCA8418_NUM_KEYS][3] = {{'q', 'Q', '1'},
-+                                                         {'w', 'W', '2'},
-+                                                         {'e', 'E', '3'},
-+                                                         {'r', 'R', '4'},
-+                                                         {'t', 'T', '5'},
-+                                                         {'y', 'Y', '6'},
-+                                                         {'u', 'U', '7'},
-+                                                         {'i', 'I', '8'},
-+                                                         {'o', 'O', '9'},
-+                                                         {'p', 'P', '0'},
-+                                                         {'a', 'A', '*'},
-+                                                         {'s', 'S', '/'},
-+                                                         {'d', 'D', '+'},
-+                                                         {'f', 'F', '-'},
-+                                                         {'g', 'G', '='},
-+                                                         {'h', 'H', ':'},
-+                                                         {'j', 'J', '\''},
-+                                                         {'k', 'K', '"'},
-+                                                         {'l', 'L', '@'},
-+                                                         {Key::SELECT, 0x00, Key::TAB},
-+                                                         {0x00, 0x00, 0x00},
-+                                                         {'z', 'Z', '_'},
-+                                                         {'x', 'X', '$'},
-+                                                         {'c', 'C', ';'},
-+                                                         {'v', 'V', '?'},
-+                                                         {'b', 'B', '!'},
-+                                                         {'n', 'N', ','},
-+                                                         {'m', 'M', '.'},
-+                                                         {0x00, 0x00, 0x00},
-+                                                         {Key::BSP, 0x00, Key::ESC},
-+                                                         {' ', 0x00, Key::BL_TOGGLE}};
++static constexpr uint8_t keyMap[TLoraPagerKeyboard::numKeys][3] = {{'q', 'Q', '1'},
++                                                                   {'w', 'W', '2'},
++                                                                   {'e', 'E', '3'},
++                                                                   {'r', 'R', '4'},
++                                                                   {'t', 'T', '5'},
++                                                                   {'y', 'Y', '6'},
++                                                                   {'u', 'U', '7'},
++                                                                   {'i', 'I', '8'},
++                                                                   {'o', 'O', '9'},
++                                                                   {'p', 'P', '0'},
++                                                                   {'a', 'A', '*'},
++                                                                   {'s', 'S', '/'},
++                                                                   {'d', 'D', '+'},
++                                                                   {'f', 'F', '-'},
++                                                                   {'g', 'G', '='},
++                                                                   {'h', 'H', ':'},
++                                                                   {'j', 'J', '\''},
++                                                                   {'k', 'K', '"'},
++                                                                   {'l', 'L', '@'},
++                                                                   {Key::SELECT, 0x00, Key::TAB},
++                                                                   {0x00, 0x00, 0x00},
++                                                                   {'z', 'Z', '_'},
++                                                                   {'x', 'X', '$'},
++                                                                   {'c', 'C', ';'},
++                                                                   {'v', 'V', '?'},
++                                                                   {'b', 'B', '!'},
++                                                                   {'n', 'N', ','},
++                                                                   {'m', 'M', '.'},
++                                                                   {0x00, 0x00, 0x00},
++                                                                   {Key::BSP, 0x00, Key::ESC},
++                                                                   {' ', 0x00, Key::BL_TOGGLE}};
 
  TLoraPagerKeyboard::TLoraPagerKeyboard()
 -    : TCA8418KeyboardBase(_TCA8418_ROWS, _TCA8418_COLS), modifierFlag(0), last_modifier_time(0), last_key(UINT8_MAX),
 -      next_key(UINT8_MAX), last_tap(0L), char_idx(0), tap_interval(0)
-+    : TCA8418KeyboardBase(_TCA8418_ROWS, _TCA8418_COLS), modifierFlag(0), modifierPressedMs(0), heldKeyIndex(UINT8_MAX)
++    : TCA8418KeyboardBase(_TCA8418_ROWS, _TCA8418_COLS), modifierFlag(0), modifierPressedMs(0)
  {
  #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
      ledcAttach(KB_BL_PIN, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
-@@ -79,6 +85,15 @@ TLoraPagerKeyboard::TLoraPagerKeyboard()
+@@ -79,29 +85,232 @@ TLoraPagerKeyboard::TLoraPagerKeyboard()
  
  void TLoraPagerKeyboard::reset(void)
  {
++    fifoActivity = false;
++    keysDown = 0;
++    modifierFlag = 0;
 +#ifdef PAGER_FAMILY_UI
-+    pendingKeys.clear();
++    std::vector<KeyEvent>().swap(pendingKeys);
++    nextPendingKey = 0;
 +    enterPressId = 0;
 +    releasePressId = 0;
 +    dequeuedPressId = 0;
-+    keysDown = 0;
 +    spaceHoldScope = 0;
 +    spaceHoldReady = false;
 +#endif
      TCA8418KeyboardBase::reset();
      pinMode(KB_BL_PIN, OUTPUT);
      digitalWrite(KB_BL_PIN, LOW);
-@@ -88,21 +103,143 @@ void TLoraPagerKeyboard::reset(void)
+     setBacklight(false);
+ }
+
++// The Pager already uses the active-low keyboard INT pin as a light-sleep
++// wake source. The keypad's own key-event interrupt is disabled at cold start.
++bool TLoraPagerKeyboard::enableKeyInterrupt()
++{
++    constexpr uint8_t keyInterrupt = 0x01;
++    uint8_t cfg;
++    if (!tryReadRegister(TCA8418_REG_CFG, cfg))
++        return false;
++    if (!(cfg & keyInterrupt)) {
++        writeRegister(TCA8418_REG_CFG, cfg | keyInterrupt);
++        if (!tryReadRegister(TCA8418_REG_CFG, cfg) || !(cfg & keyInterrupt))
++            return false;
++    }
++    return true;
++}
++
++PagerKeyWake TLoraPagerKeyboard::prepareKeyWake()
++{
++    constexpr uint8_t keyInterrupt = 0x01;
++    if (!enableKeyInterrupt())
++        return PagerKeyWake::Unavailable;
++    auto fifoCount = [this]() -> int {
++        uint8_t count;
++        return tryReadRegister(TCA8418_REG_KEY_LCK_EC, count) ? count & 0x0f : -1;
++    };
++    int count = fifoCount();
++    bool released = true;
++    if (count == 0 && ::digitalRead(KB_INT) == LOW) {
++        // Acknowledge only the empty keypad's latched flag. A press racing the
++        // write is still in the FIFO; sample the line first, then check the FIFO.
++        writeRegister(TCA8418_REG_INT_STAT, keyInterrupt);
++        released = ::digitalRead(KB_INT) == HIGH;
++        count = fifoCount();
++    }
++    if (count < 0 || count > keyboardFifoCapacity)
++        return PagerKeyWake::Unavailable;
++    if (count)
++        return PagerKeyWake::Pending;
++    return released ? PagerKeyWake::Armed : PagerKeyWake::Unavailable;
++}
++
  // handle multi-key presses (shift and alt)
  void TLoraPagerKeyboard::trigger()
  {
@@ -6919,18 +7173,24 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..ba376f3e5f7cf2c2f07a3206ad16bd36
 +    drainEvents();
 +}
 +
++bool TLoraPagerKeyboard::takeFifoActivity()
++{
++    const bool observed = fifoActivity;
++    fifoActivity = false;
++    return observed;
++}
++
 +bool TLoraPagerKeyboard::drainEvents()
 +{
-+#ifdef PAGER_FAMILY_UI
 +    uint8_t count;
 +    if (!tryReadRegister(TCA8418_REG_KEY_LCK_EC, count)) {
++#ifdef PAGER_FAMILY_UI
 +        enterPressId = 0;
++        cancelSpaceHold();
++#endif
 +        return false;
 +    }
 +    count &= 0x0f;
-+#else
-+    const uint8_t count = keyCount();
-+#endif
 +    if (count == 0) {
 +#ifdef PAGER_FAMILY_UI
 +        // Sample a still-held key before release. FIFO events carry no timestamps.
@@ -6939,94 +7199,112 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..ba376f3e5f7cf2c2f07a3206ad16bd36
 +#endif
 +        return true;
 +    }
-+#ifdef PAGER_FAMILY_UI
 +    const bool fifoMayHaveOverflowed = count >= keyboardFifoCapacity;
-+    if (fifoMayHaveOverflowed)
++#ifdef PAGER_FAMILY_UI
++    if (fifoMayHaveOverflowed) {
 +        enterPressId = 0;
-+    if (fifoMayHaveOverflowed && spaceHoldScope) {
-+        spaceHoldScope = 0;
-+        state = Idle;
++        cancelSpaceHold();
 +    }
 +#endif
++    bool complete = true;
 +    for (uint8_t i = 0; i < count && i < keyboardFifoCapacity; ++i) {
 +        // Reading EVENT_A pops the oldest event and shifts the remaining FIFO.
-+#ifdef PAGER_FAMILY_UI
 +        uint8_t k;
-+        if (!tryReadRegister(TCA8418_REG_KEY_EVENT_A, k))
-+            k = 0;
-+#else
-+        const uint8_t k = readRegister(TCA8418_REG_KEY_EVENT_A);
-+#endif
-+        if (!k) {
++        if (!tryReadRegister(TCA8418_REG_KEY_EVENT_A, k) || !k) {
 +#ifdef PAGER_FAMILY_UI
 +            enterPressId = 0;
-+            if (spaceHoldScope) {
-+                spaceHoldScope = 0;
-+                state = Idle;
-+            }
++            cancelSpaceHold();
 +#endif
-+            return false;
++            complete = false;
++            break;
 +        }
 +        const uint8_t key = k & 0x7F;
-+        if (key == 0 || key > _TCA8418_NUM_KEYS)
++        if (key == 0 || key > numKeys)
 +            continue;
-+#ifdef PAGER_FAMILY_UI
 +        const uint32_t keyMask = uint32_t{1} << (key - 1);
++#ifdef PAGER_FAMILY_UI
++        if (key != spaceKey)
++            cancelSpaceHold();
 +#endif
          if (k & 0x80) {
++            if (keysDown & keyMask)
++                continue;
++            fifoActivity = true;
 +#ifdef PAGER_FAMILY_UI
-+            if (!(keysDown & keyMask) && !fifoMayHaveOverflowed) {
++            if (!fifoMayHaveOverflowed) {
 +                graphics::PagerFamilyReminder::onLocalInput();
 +                if (key == enterKey)
 +                    enterPressId = PagerSelectPress::issue();
 +            }
++            const bool onlyKey = keysDown == 0;
++#endif
 +            keysDown |= keyMask;
-+            if (spaceHoldScope && key == spaceKey)
-+                continue;
-+            spaceHoldScope = !fifoMayHaveOverflowed && key == spaceKey && state == Idle
-+                                 ? graphics::PagerFamilyUI::emojiComposeScope()
-+                                 : 0;
-+            spaceHoldReady = false;
-+#endif
              pressed(key);
+-        } else {
+-            released();
+-            state = Idle;
 +#ifdef PAGER_FAMILY_UI
-+            if (modifierFlag || state != Held)
-+                spaceHoldScope = 0;
-+            if (spaceHoldScope)
++            if (key == spaceKey && onlyKey && !fifoMayHaveOverflowed && heldCodes[key - 1] == ' ') {
++                spaceHoldScope = graphics::PagerFamilyUI::emojiComposeScope();
 +                spacePressedMs = millis();
-+#endif
-         } else {
-+#ifdef PAGER_FAMILY_UI
-+            const auto pressedEnter = key == enterKey && (keysDown & keyMask) ? enterPressId : 0;
-+            if (key == enterKey)
-+                enterPressId = 0;
-+            keysDown &= ~keyMask;
-+            if (spaceHoldScope) {
-+                const bool sameCompose = spaceHoldScope == graphics::PagerFamilyUI::emojiComposeScope();
-+                spaceHoldScope = 0;
-+                if (key != spaceKey || !sameCompose) {
-+                    state = Idle;
-+                    continue;
-+                }
-+                if (spaceHoldReady) {
-+                    queueEvent(static_cast<char>(INPUT_BROKER_MSG_EMOTE_LIST));
-+                    state = Idle;
-+                    continue;
-+                }
++                spaceHoldReady = false;
 +            }
-+            releasePressId = pressedEnter;
 +#endif
-             released();
++        } else if (keysDown & keyMask) {
++            fifoActivity = true;
++            keysDown &= ~keyMask;
++            uint8_t code = heldCodes[key - 1];
++#ifdef PAGER_FAMILY_UI
++            if (key == enterKey) {
++                releasePressId = enterPressId;
++                enterPressId = 0;
++            }
++            if (key == spaceKey && spaceHoldScope) {
++                if (spaceHoldScope != graphics::PagerFamilyUI::emojiComposeScope())
++                    code = Key::NONE;
++                else if (spaceHoldReady)
++                    code = INPUT_BROKER_MSG_EMOTE_LIST;
++                spaceHoldScope = 0;
++            }
++#endif
++            if (code == Key::BL_TOGGLE)
++                toggleBacklight();
++            else
++                queueEvent(code);
 +#ifdef PAGER_FAMILY_UI
 +            releasePressId = 0;
 +#endif
-             state = Idle;
          }
      }
-+    return true;
- }
- 
++    if (fifoMayHaveOverflowed) {
++        // A full FIFO can hold a perfectly valid ten-event burst. Only a latched
++        // overflow means subsequent press/release records may actually have been lost.
++        constexpr uint8_t overflowBit = 0x08;
++        uint8_t status;
++        const bool statusRead = tryReadRegister(TCA8418_REG_INT_STAT, status);
++        if (!statusRead || (status & overflowBit)) {
++            // Require a release of any already-held confirmation or emoji key before trusting it again.
++            keysDown &= (uint32_t{1} << (enterKey - 1)) | (uint32_t{1} << (spaceKey - 1));
++            heldCodes[enterKey - 1] = heldCodes[spaceKey - 1] = Key::NONE;
++            modifierFlag = 0;
++            if (statusRead)
++                writeRegister(TCA8418_REG_INT_STAT, overflowBit); // Write-one-to-clear status only.
++            else
++                complete = false;
++        }
++    }
++    return complete;
++}
++
 +#ifdef PAGER_FAMILY_UI
++void TLoraPagerKeyboard::cancelSpaceHold()
++{
++    if (spaceHoldScope) {
++        heldCodes[spaceKey - 1] = Key::NONE;
++        spaceHoldScope = 0;
++    }
++}
++
 +bool TLoraPagerKeyboard::capturePendingKeys()
 +{
 +    uint8_t count;
@@ -7040,8 +7318,15 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..ba376f3e5f7cf2c2f07a3206ad16bd36
 +    dequeuedPressId = 0;
 +    if (pendingKeys.empty())
 +        return Key::NONE;
-+    const auto event = pendingKeys.front();
-+    pendingKeys.pop_front();
++    const auto event = pendingKeys[nextPendingKey++];
++    const size_t unread = pendingKeys.size() - nextPendingKey;
++    if (nextPendingKey >= unread) {
++        // Compact after half the range is consumed, including when a nested capture keeps appending.
++        pendingKeys.erase(pendingKeys.begin(), pendingKeys.begin() + nextPendingKey);
++        nextPendingKey = 0;
++        if (pendingKeys.capacity() > 2 * keyboardFifoCapacity && unread <= pendingKeys.capacity() / 4)
++            pendingKeys.shrink_to_fit();
++    }
 +    dequeuedPressId = event.pressId;
 +    return event.key;
 +}
@@ -7050,21 +7335,29 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..ba376f3e5f7cf2c2f07a3206ad16bd36
 +{
 +    if (key != Key::NONE)
 +        pendingKeys.push_back({key, key == Key::SELECT ? releasePressId : 0});
-+}
+ }
 +#endif
-+
+
  void TLoraPagerKeyboard::setBacklight(bool on)
  {
-     uint32_t _brightness = 0;
-@@ -125,42 +262,17 @@ void TLoraPagerKeyboard::pressed(uint8_t key)
+@@ -117,6 +326,8 @@ void TLoraPagerKeyboard::setBacklight(bool on)
+
+ void TLoraPagerKeyboard::pressed(uint8_t key)
+ {
++    const uint8_t index = key - 1;
++    heldCodes[index] = Key::NONE;
+     if (state == Init || state == Busy) {
+         return;
+     }
+@@ -124,67 +335,18 @@ void TLoraPagerKeyboard::pressed(uint8_t key)
+         config.device.buzzer_mode == meshtastic_Config_DeviceConfig_BuzzerMode_SYSTEM_ONLY) {
          hapticFeedback();
      }
-
+-
 -    if (modifierFlag && (millis() - last_modifier_time > _TCA8418_MULTI_TAP_THRESHOLD)) {
-+    if (modifierFlag && (millis() - modifierPressedMs > modifierTimeoutMs)) {
-         modifierFlag = 0;
-     }
-
+-        modifierFlag = 0;
+-    }
+-
 -    int row = (key - 1) / 10;
 -    int col = (key - 1) % 10;
 -
@@ -7073,10 +7366,8 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..ba376f3e5f7cf2c2f07a3206ad16bd36
 -    }
 -
 -    next_key = row * _TCA8418_COLS + col;
-+    // The FIFO reports validated one-based key numbers.
-+    heldKeyIndex = key - 1;
-     state = Held;
-
+-    state = Held;
+-
 -    uint32_t now = millis();
 -    tap_interval = now - last_tap;
 -
@@ -7088,7 +7379,8 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..ba376f3e5f7cf2c2f07a3206ad16bd36
 -    if (tap_interval < 0) {
 -        last_tap = 0;
 -        state = Busy;
--        return;
++    if (inputBroker && inputBroker->wakeForPagerInput("cardKB"))
+         return;
 -    }
 -
 -    if (next_key != last_key || tap_interval > _TCA8418_MULTI_TAP_THRESHOLD) {
@@ -7099,42 +7391,41 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..ba376f3e5f7cf2c2f07a3206ad16bd36
 -
 -    last_key = next_key;
 -    last_tap = now;
-+    updateModifierFlag(heldKeyIndex);
-+    if (isModifierKey(heldKeyIndex))
-+        modifierPressedMs = millis();
- }
+-}
 
- void TLoraPagerKeyboard::released()
-@@ -169,22 +281,20 @@ void TLoraPagerKeyboard::released()
-         return;
-     }
-
+-void TLoraPagerKeyboard::released()
+-{
+-    if (state != Held) {
+-        return;
+-    }
+-
 -    if (last_key >= _TCA8418_NUM_KEYS) {
 -        last_key = UINT8_MAX;
-+    if (heldKeyIndex >= _TCA8418_NUM_KEYS) {
-+        heldKeyIndex = UINT8_MAX;
-         state = Idle;
-         return;
-     }
-
+-        state = Idle;
+-        return;
+-    }
+-
 -    uint32_t now = millis();
 -    last_tap = now;
 -
 -    if (TLoraPagerTapMap[last_key][modifierFlag % TLoraPagerTapMod[last_key]] == Key::BL_TOGGLE) {
-+    const uint8_t key = keyMap[heldKeyIndex][modifierFlag % 3];
-+    if (key == Key::BL_TOGGLE) {
-         toggleBacklight();
-         return;
+-        toggleBacklight();
+-        return;
++    if (modifierFlag && (millis() - modifierPressedMs > modifierTimeoutMs)) {
++        modifierFlag = 0;
      }
 
 -    queueEvent(TLoraPagerTapMap[last_key][modifierFlag % TLoraPagerTapMod[last_key]]);
 -    if (isModifierKey(last_key) == false)
-+    queueEvent(key);
-+    if (isModifierKey(heldKeyIndex) == false)
++    updateModifierFlag(index);
++    heldCodes[index] = keyMap[index][modifierFlag % 3];
++    if (isModifierKey(index))
++        modifierPressedMs = millis();
++    else if (heldCodes[index] != Key::BL_TOGGLE)
          modifierFlag = 0;
  }
 
-@@ -228,4 +338,4 @@ bool TLoraPagerKeyboard::isModifierKey(uint8_t key)
+@@ -228,4 +390,4 @@ bool TLoraPagerKeyboard::isModifierKey(uint8_t key)
      return (key == modifierRightShiftKey || key == modifierSymKey);
  }
  
@@ -7142,22 +7433,27 @@ index 4efa5d6e25023fbe2a1d0c9829af66a515d45429..ba376f3e5f7cf2c2f07a3206ad16bd36
 \ No newline at end of file
 +#endif
 diff --git a/src/input/TLoraPagerKeyboard.h b/src/input/TLoraPagerKeyboard.h
-index 06a4c7b63824570439d33f6b76166444ed4273b4..2407e4eebd0d60a130abeacbbf8ddff34a558a05 100644
+index 06a4c7b63824570439d33f6b76166444ed4273b4..7f445ff9ca82ac386e2d1d39593d017b2888ed09 100644
 --- a/src/input/TLoraPagerKeyboard.h
 +++ b/src/input/TLoraPagerKeyboard.h
-@@ -1,17 +1,29 @@
+@@ -1,17 +1,33 @@
  #include "TCA8418KeyboardBase.h"
++enum class PagerKeyWake;
 +#ifdef PAGER_FAMILY_UI
-+#include <deque>
++#include <vector>
 +#endif
  
  class TLoraPagerKeyboard : public TCA8418KeyboardBase
  {
    public:
++    static constexpr uint8_t numKeys = 31;
      TLoraPagerKeyboard();
 -    void reset(void);
 +    void reset(void) override;
      void trigger(void) override;
++    bool enableKeyInterrupt();
++    PagerKeyWake prepareKeyWake();
++    bool takeFifoActivity();
      void setBacklight(bool on) override;
 +#ifdef PAGER_FAMILY_UI
 +    bool hasEvent() const override;
@@ -7169,14 +7465,14 @@ index 06a4c7b63824570439d33f6b76166444ed4273b4..2407e4eebd0d60a130abeacbbf8ddff3
  
    protected:
      void pressed(uint8_t key) override;
-     void released(void) override;
+-    void released(void) override;
 +#ifdef PAGER_FAMILY_UI
 +    void queueEvent(char key) override;
 +#endif
      void hapticFeedback(void);
  
      void updateModifierFlag(uint8_t key);
-@@ -19,12 +31,23 @@ class TLoraPagerKeyboard : public TCA8418KeyboardBase
+@@ -19,12 +35,26 @@ class TLoraPagerKeyboard : public TCA8418KeyboardBase
      void toggleBacklight(bool off = false);
  
    private:
@@ -7188,27 +7484,30 @@ index 06a4c7b63824570439d33f6b76166444ed4273b4..2407e4eebd0d60a130abeacbbf8ddff3
 -    uint8_t char_idx;
 -    int32_t tap_interval;
 +    bool drainEvents();
++    uint32_t keysDown = 0;
++    uint8_t heldCodes[numKeys] = {}; // Per-key output captured on press, emitted on its matching release.
 +#ifdef PAGER_FAMILY_UI
++    void cancelSpaceHold();
 +    struct KeyEvent {
 +        char key;
 +        uint32_t pressId;
 +    };
-+    std::deque<KeyEvent> pendingKeys;
++    std::vector<KeyEvent> pendingKeys;
++    size_t nextPendingKey = 0;
 +    uint32_t enterPressId = 0;
 +    uint32_t releasePressId = 0;
 +    uint32_t dequeuedPressId = 0;
-+    uint32_t keysDown = 0;
 +    uint32_t spaceHoldScope = 0;
 +    uint32_t spacePressedMs = 0;
 +    bool spaceHoldReady = false;
 +#endif
 +    uint8_t modifierFlag; // Latched Shift and Symbol bits
++    bool fifoActivity = false;
 +    uint32_t modifierPressedMs;
-+    uint8_t heldKeyIndex;
      uint32_t brightness = 0;
  };
 diff --git a/src/input/kbI2cBase.cpp b/src/input/kbI2cBase.cpp
-index 510fb1e31df1672af8768113d58f0365e8772445..7fa85b981440fb746b6ba188e15c32da74adc5a3 100644
+index 510fb1e31df1672af8768113d58f0365e8772445..18f134a670eb08aef180da858c32d5220b85ca97 100644
 --- a/src/input/kbI2cBase.cpp
 +++ b/src/input/kbI2cBase.cpp
 @@ -7,6 +7,9 @@
@@ -7221,7 +7520,32 @@ index 510fb1e31df1672af8768113d58f0365e8772445..7fa85b981440fb746b6ba188e15c32da
  #elif defined(M5STACK_CARDPUTER_ADV)
  #include "CardputerKeyboard.h"
  #elif defined(HACKADAY_COMMUNICATOR)
-@@ -264,6 +267,9 @@ int32_t KbI2cBase::runOnce()
+@@ -90,6 +93,10 @@ int32_t KbI2cBase::runOnce()
+         default:
+             i2cBus = 0;
+         }
++#ifdef T_LORA_PAGER
++        if (i2cBus && kb_model == 0x84 && cardkb_found.address == TCA8418_KB_ADDR)
++            keyIrqConfigured = static_cast<TLoraPagerKeyboard &>(TCAKeyboard).enableKeyInterrupt();
++#endif
+     }
+
+     switch (kb_model) {
+@@ -257,6 +264,13 @@ int32_t KbI2cBase::runOnce()
+         break;
+     }
+     case 0x84: { // Adafruit TCA8418
++#ifdef T_LORA_PAGER
++        const auto request = keyIrq.exchange(IrqState::Quiet, std::memory_order_relaxed);
++        const bool asserted = ::digitalRead(KB_INT) == LOW;
++        // Acknowledge before draining. A key racing the W1C is still visible in the subsequent FIFO read.
++        if (asserted)
++            TCAKeyboard.clearInt();
++#endif
+         TCAKeyboard.trigger();
+         InputEvent e = {};
+         while (TCAKeyboard.hasEvent()) {
+@@ -264,6 +278,9 @@ int32_t KbI2cBase::runOnce()
              e.inputEvent = INPUT_BROKER_ANYKEY;
              e.kbchar = 0x00;
              e.source = this->_originName;
@@ -7231,7 +7555,7 @@ index 510fb1e31df1672af8768113d58f0365e8772445..7fa85b981440fb746b6ba188e15c32da
              switch (nextEvent) {
              case TCA8418KeyboardBase::NONE:
                  e.inputEvent = INPUT_BROKER_NONE;
-@@ -296,6 +302,9 @@ int32_t KbI2cBase::runOnce()
+@@ -296,6 +313,9 @@ int32_t KbI2cBase::runOnce()
              case TCA8418KeyboardBase::SELECT:
                  e.inputEvent = INPUT_BROKER_SELECT;
                  e.kbchar = 0x00;
@@ -7241,7 +7565,7 @@ index 510fb1e31df1672af8768113d58f0365e8772445..7fa85b981440fb746b6ba188e15c32da
                  break;
              case TCA8418KeyboardBase::ESC:
                  e.inputEvent = INPUT_BROKER_CANCEL;
-@@ -325,6 +334,11 @@ int32_t KbI2cBase::runOnce()
+@@ -325,6 +345,11 @@ int32_t KbI2cBase::runOnce()
                  e.inputEvent = INPUT_BROKER_ANYKEY;
                  e.kbchar = INPUT_BROKER_MSG_TAB;
                  break;
@@ -7253,7 +7577,7 @@ index 510fb1e31df1672af8768113d58f0365e8772445..7fa85b981440fb746b6ba188e15c32da
              case TCA8418KeyboardBase::FUNCTION_F1:
                  e.inputEvent = INPUT_BROKER_FN_F1;
                  e.kbchar = 0x00;
-@@ -359,9 +373,17 @@ int32_t KbI2cBase::runOnce()
+@@ -359,9 +384,27 @@ int32_t KbI2cBase::runOnce()
                  // LOG_DEBUG("TCA8418 Notifying: %i Char: %c", e.inputEvent, e.kbchar);
                  this->notifyObservers(&e);
              }
@@ -7264,16 +7588,25 @@ index 510fb1e31df1672af8768113d58f0365e8772445..7fa85b981440fb746b6ba188e15c32da
 +#endif
 +                TCAKeyboard.trigger();
          }
--        TCAKeyboard.clearInt();
-+#if defined(T_LORA_PAGER) && defined(KB_INT)
-+        // FIFO polling above also works when controller interrupts are disabled. Only acknowledge an asserted INT.
-+        if (::digitalRead(KB_INT) == LOW)
++#ifdef T_LORA_PAGER
++        auto &pager = static_cast<TLoraPagerKeyboard &>(TCAKeyboard);
++        const bool activity = pager.takeFifoActivity();
++        // Fall back to periodic polling after an empty interrupt, failed read or stuck-low wire.
++        const bool periodic = request != IrqState::Edge && request != IrqState::LowRetry;
++        const bool stuck = asserted && ::digitalRead(KB_INT) == LOW;
++        if (!keyIrqConfigured && periodic && activity && i2cBus && cardkb_found.address == TCA8418_KB_ADDR)
++            keyIrqConfigured = pager.enableKeyInterrupt(); // Recover after a transient bus failure without idle retries.
++        if (keyIrqConfigured && (periodic || activity) && !(stuck && (!activity || request == IrqState::LowRetry)))
++            armPagerKeyInterrupt();
++        else
++            suspendPagerKeyInterrupt();
++#else
+         TCAKeyboard.clearInt();
 +#endif
-+            TCAKeyboard.clearInt();
          break;
      }
      case 0x02: {
-@@ -545,6 +567,10 @@ int32_t KbI2cBase::runOnce()
+@@ -545,12 +588,92 @@ int32_t KbI2cBase::runOnce()
      default:
          LOG_WARN("Unknown kb_model 0x%02x", kb_model);
      }
@@ -7284,7 +7617,76 @@ index 510fb1e31df1672af8768113d58f0365e8772445..7fa85b981440fb746b6ba188e15c32da
      return 300;
  }
  
-@@ -554,3 +580,12 @@ void KbI2cBase::toggleBacklight(bool on)
++#ifdef T_LORA_PAGER
++KbI2cBase::~KbI2cBase()
++{
++    suspendPagerKeyInterrupt();
++}
++
++long KbI2cBase::tillRun(unsigned long now)
++{
++    const auto request = keyIrq.load(std::memory_order_relaxed);
++    if (enabled && (request == IrqState::Edge || request == IrqState::LowRetry))
++        return 0;
++    return concurrency::OSThread::tillRun(now);
++}
++
++void IRAM_ATTR KbI2cBase::onPagerKeyInterrupt(void *context)
++{
++    auto &state = static_cast<KbI2cBase *>(context)->keyIrq;
++    auto expected = IrqState::Armed;
++    if (state.compare_exchange_strong(expected, IrqState::Edge, std::memory_order_relaxed)) {
++        BaseType_t woke = pdFALSE;
++        concurrency::mainDelay.interruptFromISR(&woke);
++        if (woke)
++            portYIELD_FROM_ISR();
++    }
++}
++
++void KbI2cBase::armPagerKeyInterrupt()
++{
++    keyIrq.store(IrqState::Armed, std::memory_order_relaxed);
++    if (!keyIrqAttached) {
++        attachInterruptArg(KB_INT, onPagerKeyInterrupt, this, FALLING);
++        keyIrqAttached = true;
++    }
++    // Cover a falling edge between the FIFO drain and attachment, including a key arriving during resume.
++    if (::digitalRead(KB_INT) == LOW) {
++        auto expected = IrqState::Armed;
++        keyIrq.compare_exchange_strong(expected, IrqState::LowRetry, std::memory_order_relaxed);
++    }
++}
++
++void KbI2cBase::suspendPagerKeyInterrupt()
++{
++    keyIrq.store(IrqState::Quiet, std::memory_order_relaxed);
++    if (keyIrqAttached) {
++        detachInterrupt(KB_INT);
++        keyIrqAttached = false;
++    }
++}
++
++void KbI2cBase::resumePagerKeyInterrupt(PagerKeyWake wake)
++{
++    keyIrqConfigured = wake == PagerKeyWake::Armed;
++    if (keyIrqConfigured)
++        armPagerKeyInterrupt();
++}
++
++PagerKeyWake KbI2cBase::preparePagerKeyWake()
++{
++    if (!i2cBus || kb_model != 0x84 || cardkb_found.address != TCA8418_KB_ADDR)
++        return PagerKeyWake::Unavailable;
++    const auto result = static_cast<TLoraPagerKeyboard &>(TCAKeyboard).prepareKeyWake();
++    if (result == PagerKeyWake::Pending)
++        setIntervalFromNow(0);
++    return result;
++}
++#endif
++
+ void KbI2cBase::toggleBacklight(bool on)
+ {
+ #if defined(T_LORA_PAGER)
      TCAKeyboard.setBacklight(on);
  #endif
  }
@@ -7314,15 +7716,16 @@ index d97f864c3e8e9d2fdf53def9d82084c1fe5a240c..6dfe242ec0db25090ecd489422eb5e3f
  
 diff --git a/src/graphics/PagerFamilyReminder.cpp b/src/graphics/PagerFamilyReminder.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..c2b954cdbd6b20aec1d0aa168d4fd0a29fd2cfb6
+index 0000000000000000000000000000000000000000..30b6f18ebb7a3eff551795ec464e50a5af58dd88
 --- /dev/null
 +++ b/src/graphics/PagerFamilyReminder.cpp
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,113 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
 +
 +#include "graphics/PagerFamilyReminder.h"
++#include "input/PagerSelectPress.h"
 +#include <algorithm>
 +#include <atomic>
 +
@@ -7332,6 +7735,7 @@ index 0000000000000000000000000000000000000000..c2b954cdbd6b20aec1d0aa168d4fd0a2
 +{
 +
 +std::atomic<uint32_t> localInputs{0};
++std::atomic<uint32_t> wheelPress{0};
 +
 +}
 +
@@ -7345,6 +7749,17 @@ index 0000000000000000000000000000000000000000..c2b954cdbd6b20aec1d0aa168d4fd0a2
 +    return localInputs.load(std::memory_order_relaxed);
 +}
 +
++void onWheelPress(uint32_t pressId)
++{
++    wheelPress.store(pressId, std::memory_order_release);
++}
++
++bool Episode::hasWheelInputSinceArrival(uint32_t pendingPress) const
++{
++    return PagerSelectPress::isAfter(pendingPress, pressFloor) ||
++           PagerSelectPress::isAfter(wheelPress.load(std::memory_order_acquire), pressFloor);
++}
++
 +void Episode::refresh(Context context)
 +{
 +    if (context.channelGeneration != channelGeneration) {
@@ -7353,7 +7768,8 @@ index 0000000000000000000000000000000000000000..c2b954cdbd6b20aec1d0aa168d4fd0a2
 +        recent = {};
 +        nextRecent = 0;
 +    }
-+    if (!context.enabled || context.localInputGeneration != localInputGeneration)
++    if (!context.enabled || context.localInputGeneration != localInputGeneration ||
++        (phase != Phase::Idle && hasWheelInputSinceArrival(context.pendingWheelPress)))
 +        phase = Phase::Idle;
 +    localInputGeneration = context.localInputGeneration;
 +}
@@ -7370,14 +7786,20 @@ index 0000000000000000000000000000000000000000..c2b954cdbd6b20aec1d0aa168d4fd0a2
 +    if (!context.enabled)
 +        return false;
 +
++    const bool alreadyAlertedThisTick = phase == Phase::Repeated && now == phaseStart;
 +    if (phase == Phase::Idle) {
++        pressFloor = PagerSelectPress::latest();
 +        phase = Phase::Pending;
-+        firstArrival = now;
++        phaseStart = now;
 +        hasHiddenMessage = false;
++    } else if (phase == Phase::Pending && now - phaseStart >= REPEAT_DELAY_MS) {
++        // This arrival sounds the alert already due for the same unread episode.
++        phase = Phase::Repeated;
++        phaseStart = now;
 +    }
 +    latest = message;
 +    hasHiddenMessage = hasHiddenMessage || !visibleBeforeArrival;
-+    return true;
++    return !alreadyAlertedThisTick;
 +}
 +
 +void Episode::painted(uint32_t sender, uint32_t packetId)
@@ -7387,17 +7809,24 @@ index 0000000000000000000000000000000000000000..c2b954cdbd6b20aec1d0aa168d4fd0a2
 +        phase = Phase::Idle;
 +}
 +
++int32_t Episode::waitMs(uint32_t now) const
++{
++    if (!pending())
++        return INT32_MAX;
++
++    const uint32_t elapsed = now - phaseStart;
++    return elapsed < REPEAT_DELAY_MS ? static_cast<int32_t>(REPEAT_DELAY_MS - elapsed) : 0;
++}
++
 +Check Episode::check(uint32_t now, Context context)
 +{
 +    refresh(context);
-+    if (phase != Phase::Pending)
-+        return {};
-+
-+    const uint32_t elapsed = now - firstArrival;
-+    if (elapsed < REPEAT_DELAY_MS)
-+        return {static_cast<int32_t>(REPEAT_DELAY_MS - elapsed), false};
++    const int32_t wait = waitMs(now);
++    if (wait)
++        return {wait, false};
 +
 +    phase = Phase::Repeated;
++    phaseStart = now;
 +    return {INT32_MAX, true};
 +}
 +
@@ -7406,10 +7835,10 @@ index 0000000000000000000000000000000000000000..c2b954cdbd6b20aec1d0aa168d4fd0a2
 +#endif
 diff --git a/src/graphics/PagerFamilyReminder.h b/src/graphics/PagerFamilyReminder.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c190e99a97ae388f548e14a4002cebb1b2a4e8ce
+index 0000000000000000000000000000000000000000..578b7cc7638442b9de8c6384a11e51e88f79ae08
 --- /dev/null
 +++ b/src/graphics/PagerFamilyReminder.h
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,65 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -7423,6 +7852,7 @@ index 0000000000000000000000000000000000000000..c190e99a97ae388f548e14a4002cebb1
 +{
 +
 +void onLocalInput();
++void onWheelPress(uint32_t pressId);
 +uint32_t inputGeneration();
 +void onAcceptedMessage(const _meshtastic_MeshPacket &packet, bool visibleBeforeArrival);
 +void onMessagePainted(uint32_t sender, uint32_t packetId);
@@ -7432,6 +7862,7 @@ index 0000000000000000000000000000000000000000..c190e99a97ae388f548e14a4002cebb1
 +    uint32_t channelGeneration;
 +    uint32_t localInputGeneration;
 +    bool enabled;
++    uint32_t pendingWheelPress = 0;
 +};
 +
 +struct Check {
@@ -7446,7 +7877,9 @@ index 0000000000000000000000000000000000000000..c190e99a97ae388f548e14a4002cebb1
 +    void painted(uint32_t sender, uint32_t packetId);
 +    void refresh(Context context);
 +    Check check(uint32_t now, Context context);
++    int32_t waitMs(uint32_t now) const;
 +    bool pending() const { return phase == Phase::Pending; }
++    bool hasWheelInputSinceArrival(uint32_t pendingPress = 0) const;
 +
 +  private:
 +    struct Message {
@@ -7459,7 +7892,8 @@ index 0000000000000000000000000000000000000000..c190e99a97ae388f548e14a4002cebb1
 +    static constexpr uint32_t REPEAT_DELAY_MS = 120000;
 +    uint32_t channelGeneration = 0;
 +    uint32_t localInputGeneration = 0;
-+    uint32_t firstArrival = 0;
++    uint32_t pressFloor = 0;
++    uint32_t phaseStart = 0;
 +    Phase phase = Phase::Idle;
 +    bool hasHiddenMessage = false;
 +    Message latest;
@@ -7471,7 +7905,7 @@ index 0000000000000000000000000000000000000000..c190e99a97ae388f548e14a4002cebb1
 +
 +#endif
 diff --git a/src/graphics/Screen.h b/src/graphics/Screen.h
-index 401cba59ef71455a2f9e6981e49b6da32c25b454..2b66661ace793890ec0df3991acc3d6979960cca 100644
+index 401cba59ef71455a2f9e6981e49b6da32c25b454..08ef61939aa286e615ab81d11657477333f443a8 100644
 --- a/src/graphics/Screen.h
 +++ b/src/graphics/Screen.h
 @@ -69,6 +69,9 @@ class Screen
@@ -7508,11 +7942,12 @@ index 401cba59ef71455a2f9e6981e49b6da32c25b454..2b66661ace793890ec0df3991acc3d69
          setFastFramerate();
          enqueueCmd(ScreenCmd{.cmd = Cmd::NOOP});
      }
-@@ -742,6 +755,12 @@ class Screen : public concurrency::OSThread
+@@ -742,6 +755,13 @@ class Screen : public concurrency::OSThread
      /// Try to start drawing ASAP
      void setFastFramerate();
 
 +#ifdef PAGER_FAMILY_UI
++    bool isFamilyFrameUncovered() const;
 +    void requestFamilyInputFrame();
 +    void updateFamilyInputFrame(bool covered);
 +    PagerFamilyFrameSchedule familyFrameSchedule;
@@ -7553,22 +7988,41 @@ index 812d4576e07d005da7ba504dc7b152118e83e171..c127c7b6a015095a1a96476206bfe5a2
 \ No newline at end of file
 +#endif
 diff --git a/src/input/RotaryEncoderImpl.cpp b/src/input/RotaryEncoderImpl.cpp
-index dcdbf0d36ba48cccd22ea89fccc3c3836bcba342..9e3decbb4c19791ea01332d89919ca35bd9a1b34 100644
+index dcdbf0d36ba48cccd22ea89fccc3c3836bcba342..b9de7b8502f814ed4494bb8bdc2b0026de107d51 100644
 --- a/src/input/RotaryEncoderImpl.cpp
 +++ b/src/input/RotaryEncoderImpl.cpp
 @@ -3,6 +3,11 @@
  #include "RotaryEncoderImpl.h"
  #include "InputBroker.h"
  #include "RotaryEncoder.h"
-+#ifdef PAGER_FAMILY_UI
 +#include "PagerSelectPress.h"
++#ifdef PAGER_FAMILY_UI
 +#include "graphics/PagerFamilyReminder.h"
 +#include "mesh/Throttle.h"
 +#endif
  #ifdef ARCH_ESP32
  #include "sleep.h"
  #endif
-@@ -64,17 +69,44 @@ void RotaryEncoderImpl::pollOnce()
+@@ -60,21 +65,82 @@ bool RotaryEncoderImpl::init()
+     return true;
+ }
+
++#ifdef PAGER_FAMILY_UI
++uint32_t RotaryEncoderImpl::settledPendingPress() const
++{
++    // The worker may be waiting for space in the UI queue when a reminder falls due.
++    const auto press = pendingButtonPress.load(std::memory_order_acquire);
++    if (!press)
++        return 0;
++    if (completedButtonPress.load(std::memory_order_acquire) == press)
++        return press;
++    const bool held = buttonIrqDown.load(std::memory_order_relaxed) &&
++                      static_cast<uint32_t>(millis() - buttonEdgeMs.load(std::memory_order_relaxed)) >= contactSettleMs;
++    return held ? press : 0;
++}
++#endif
++
+ void RotaryEncoderImpl::pollOnce()
  {
      InputEvent e{ORIGIN_NAME, INPUT_BROKER_NONE, 0, 0, 0};
  
@@ -7578,21 +8032,33 @@ index dcdbf0d36ba48cccd22ea89fccc3c3836bcba342..9e3decbb4c19791ea01332d89919ca35
 -            LOG_DEBUG("Rotary event Press");
 -            lastPressed = millis();
 -            e.inputEvent = this->eventPressed;
-+#ifdef PAGER_FAMILY_UI
-+    const auto buttonPressId = pendingButtonPress.exchange(0, std::memory_order_relaxed);
-+#endif
++    const auto buttonPressId = pendingButtonPress.load(std::memory_order_acquire);
 +    const bool buttonDown = rotary->readButton() == RotaryEncoder::ButtonState::BUTTON_PRESSED;
++    const bool completedClick = buttonPressId && completedButtonPress.load(std::memory_order_acquire) == buttonPressId;
++#ifdef ARCH_ESP32
++    if (buttonDown && suppressResumeContact.load(std::memory_order_relaxed)) {
++        if (buttonPressId)
++            pendingButtonPress.store(0, std::memory_order_release);
++        rotary->process(); // Keep the quadrature decoder in sync without dispatching a held wake gesture.
++        return;
++    }
++#endif
 +#ifdef PAGER_FAMILY_UI
 +    constexpr uint32_t reminderButtonDebounceMs = 50;
-+    if (buttonDown && !reminderButtonDown &&
++    if (buttonPressId && (buttonDown || completedClick) &&
 +        (!reminderButtonSeen || !Throttle::isWithinTimespanMs(lastReminderButtonDownMs, reminderButtonDebounceMs))) {
 +        reminderButtonSeen = true;
 +        lastReminderButtonDownMs = millis();
-+        graphics::PagerFamilyReminder::onLocalInput();
++        graphics::PagerFamilyReminder::onWheelPress(buttonPressId);
 +    }
-+    reminderButtonDown = buttonDown;
++#endif
++    // No second down can replace a pending ID. Publish the reminder generation before retiring this contact.
++    if (buttonPressId)
++        pendingButtonPress.store(0, std::memory_order_release);
++#ifdef PAGER_FAMILY_UI
 +    if (eventPressed == INPUT_BROKER_SELECT) {
-+        if (buttonDown && buttonPressId && (!pressDispatched || !Throttle::isWithinTimespanMs(lastPressMs, 50))) {
++        if ((buttonDown || completedClick) && buttonPressId &&
++            (!pressDispatched || !Throttle::isWithinTimespanMs(lastPressMs, 50))) {
 +            pressDispatched = true;
 +            lastPressMs = millis();
 +            e.inputEvent = eventPressed;
@@ -7602,12 +8068,19 @@ index dcdbf0d36ba48cccd22ea89fccc3c3836bcba342..9e3decbb4c19791ea01332d89919ca35
          }
 +    } else
 +#endif
-+    if (buttonDown && (!pressDispatched || static_cast<uint32_t>(millis() - lastPressMs) > 200)) {
++    if ((buttonDown || completedClick) && (!pressDispatched || static_cast<uint32_t>(millis() - lastPressMs) > 200)) {
 +        LOG_DEBUG("Rotary event Press");
 +        pressDispatched = true;
 +        lastPressMs = millis();
++        // A repeat generated by the same held contact keeps its wake-only identity.
++        if (buttonPressId)
++            repeatPressId = buttonPressId;
++        else if (!repeatPressId)
++            repeatPressId = PagerSelectPress::issue();
++        e.physicalPressId = repeatPressId;
 +        e.inputEvent = this->eventPressed;
 +        inputBroker->queueInputEvent(&e);
++        e.physicalPressId = 0;
      }
  
 -    switch (rotary->process()) {
@@ -7620,22 +8093,21 @@ index dcdbf0d36ba48cccd22ea89fccc3c3836bcba342..9e3decbb4c19791ea01332d89919ca35
      case RotaryEncoder::DIRECTION_CW:
          LOG_DEBUG("Rotary event CW");
          e.inputEvent = this->eventCw;
-@@ -97,6 +129,9 @@ void RotaryEncoderImpl::detachRotaryEncoderInterrupts()
+@@ -97,6 +163,7 @@ void RotaryEncoderImpl::detachRotaryEncoderInterrupts()
          detachInterrupt(moduleConfig.canned_message.inputbroker_pin_a);
          detachInterrupt(moduleConfig.canned_message.inputbroker_pin_b);
          detachInterrupt(moduleConfig.canned_message.inputbroker_pin_press);
-+#ifdef PAGER_FAMILY_UI
 +        pendingButtonPress.store(0, std::memory_order_relaxed);
-+#endif
          interruptInstance = nullptr;
      } else {
          LOG_WARN("RotaryEncoderImpl: interrupts already detached");
-@@ -113,7 +148,23 @@ void RotaryEncoderImpl::attachRotaryEncoderInterrupts()
+@@ -113,7 +180,37 @@ void RotaryEncoderImpl::attachRotaryEncoderInterrupts()
          auto interruptHandler = []() { inputBroker->requestPollSoon(interruptInstance); };
          attachInterrupt(moduleConfig.canned_message.inputbroker_pin_a, interruptHandler, CHANGE);
          attachInterrupt(moduleConfig.canned_message.inputbroker_pin_b, interruptHandler, CHANGE);
-+#ifdef PAGER_FAMILY_UI
+-        attachInterrupt(moduleConfig.canned_message.inputbroker_pin_press, interruptHandler, CHANGE);
 +        selectButtonPin = moduleConfig.canned_message.inputbroker_pin_press;
++        buttonEdgeMs.store(static_cast<uint32_t>(millis()) - contactSettleMs, std::memory_order_relaxed);
 +        buttonIrqDown.store(digitalRead(selectButtonPin) == LOW, std::memory_order_relaxed);
 +        auto buttonHandler = []() {
 +            auto *instance = interruptInstance;
@@ -7643,18 +8115,66 @@ index dcdbf0d36ba48cccd22ea89fccc3c3836bcba342..9e3decbb4c19791ea01332d89919ca35
 +                return;
 +            const bool down = digitalRead(instance->selectButtonPin) == LOW;
 +            const bool wasDown = instance->buttonIrqDown.exchange(down, std::memory_order_relaxed);
-+            if (down && !wasDown && !instance->pendingButtonPress.load(std::memory_order_relaxed))
-+                instance->pendingButtonPress.store(PagerSelectPress::issue(), std::memory_order_relaxed);
++            if (down == wasDown)
++                return;
++            // A release shorter than the contact-settling interval belongs to the same press.
++            // A complete click between worker polls must also have a sustained physical low.
++            const uint32_t now = millis();
++            const uint32_t elapsed = now - instance->buttonEdgeMs.load(std::memory_order_relaxed);
++            const bool newPress = down && elapsed >= contactSettleMs;
++            instance->buttonEdgeMs.store(now, std::memory_order_relaxed);
++#ifdef ARCH_ESP32
++            if (newPress)
++                instance->suppressResumeContact.store(false, std::memory_order_relaxed);
++#endif
++            const uint32_t pending = instance->pendingButtonPress.load(std::memory_order_relaxed);
++            if (newPress && !pending) {
++                instance->completedButtonPress.store(0, std::memory_order_relaxed);
++                instance->pendingButtonPress.store(PagerSelectPress::issue(), std::memory_order_release);
++            } else if (!down && pending && elapsed >= contactSettleMs) {
++                instance->completedButtonPress.store(pending, std::memory_order_release);
++            }
 +            inputBroker->requestPollSoon(instance);
 +        };
 +        attachInterrupt(selectButtonPin, buttonHandler, CHANGE);
-+#else
-         attachInterrupt(moduleConfig.canned_message.inputbroker_pin_press, interruptHandler, CHANGE);
-+#endif
      } else {
          LOG_WARN("RotaryEncoderImpl: interrupts already attached");
      }
-@@ -136,4 +187,4 @@ int RotaryEncoderImpl::afterLightSleep(esp_sleep_wakeup_cause_t cause)
+@@ -123,17 +220,38 @@ void RotaryEncoderImpl::attachRotaryEncoderInterrupts()
+
+ int RotaryEncoderImpl::beforeLightSleep(void *unused)
+ {
++#ifdef ROTARY_PRESS
++    selectReleasedBeforeSleep =
++        moduleConfig.canned_message.inputbroker_pin_press == ROTARY_PRESS && digitalRead(ROTARY_PRESS) == HIGH;
++#endif
+     detachRotaryEncoderInterrupts();
+     return 0; // Indicates success;
+ }
+
+ int RotaryEncoderImpl::afterLightSleep(esp_sleep_wakeup_cause_t cause)
+ {
++#ifdef ROTARY_PRESS
++    const bool held = moduleConfig.canned_message.inputbroker_pin_press == ROTARY_PRESS && digitalRead(ROTARY_PRESS) == LOW;
++    suppressResumeContact.store(held, std::memory_order_relaxed);
++#endif
+     attachRotaryEncoderInterrupts();
++#ifdef ROTARY_PRESS
++    // The switch may have been released between sampling and interrupt attachment.
++    if (held && digitalRead(ROTARY_PRESS) != LOW) {
++        buttonEdgeMs.store(millis(), std::memory_order_relaxed);
++        buttonIrqDown.store(false, std::memory_order_relaxed);
++    }
++    if (held && selectReleasedBeforeSleep && cause == ESP_SLEEP_WAKEUP_GPIO) {
++#ifdef PAGER_FAMILY_UI
++        graphics::PagerFamilyReminder::onLocalInput();
++#endif
++        inputBroker->requestPagerWheelWake();
++    }
++#endif
+     return 0; // Indicates success;
+ }
+ #endif
  
  RotaryEncoderImpl *RotaryEncoderImpl::interruptInstance;
  
@@ -7662,36 +8182,51 @@ index dcdbf0d36ba48cccd22ea89fccc3c3836bcba342..9e3decbb4c19791ea01332d89919ca35
 \ No newline at end of file
 +#endif
 diff --git a/src/input/RotaryEncoderImpl.h b/src/input/RotaryEncoderImpl.h
-index 58b4e3450d4a04edf1fe1d49d02c55152c9b17ec..f57feb5faaf78d8c426c87be49aa9c85fa8ca90b 100644
+index 58b4e3450d4a04edf1fe1d49d02c55152c9b17ec..c13a95594a6c9bcdec42a3607b265ee24dfc58f2 100644
 --- a/src/input/RotaryEncoderImpl.h
 +++ b/src/input/RotaryEncoderImpl.h
-@@ -6,6 +6,9 @@
+@@ -6,6 +6,7 @@
  #include "concurrency/OSThread.h"
  #include "mesh/NodeDB.h"
  #include <memory>
-+#ifdef PAGER_FAMILY_UI
 +#include <atomic>
-+#endif
  
  class RotaryEncoder;
  
-@@ -32,6 +35,16 @@ class RotaryEncoderImpl final : public InputPollable
+@@ -16,6 +17,9 @@ class RotaryEncoderImpl final : public InputPollable
+     ~RotaryEncoderImpl() override;
+     bool init();
+     virtual void pollOnce() override;
++#ifdef PAGER_FAMILY_UI
++    uint32_t settledPendingPress() const;
++#endif
+     // Disconnect and reconnect interrupts for light sleep
+ #ifdef ARCH_ESP32
+     int beforeLightSleep(void *unused);
+@@ -32,8 +36,23 @@ class RotaryEncoderImpl final : public InputPollable
      std::unique_ptr<RotaryEncoder> rotary;
  
    private:
 +    uint32_t lastPressMs = 0;
 +    bool pressDispatched = false;
-+#ifdef PAGER_FAMILY_UI
++    uint32_t repeatPressId = 0;
 +    uint8_t selectButtonPin = 0;
 +    std::atomic<uint32_t> buttonIrqDown{0};
 +    std::atomic<uint32_t> pendingButtonPress{0};
++    std::atomic<uint32_t> completedButtonPress{0};
++    static constexpr uint32_t contactSettleMs = 20;
++    std::atomic<uint32_t> buttonEdgeMs{0};
++#ifdef PAGER_FAMILY_UI
 +    uint32_t lastReminderButtonDownMs = 0;
-+    bool reminderButtonDown = false;
 +    bool reminderButtonSeen = false;
 +#endif
  #ifdef ARCH_ESP32
      bool isFirstInit;
++    bool selectReleasedBeforeSleep = false;
++    std::atomic<bool> suppressResumeContact{false};
  #endif
+     void detachRotaryEncoderInterrupts();
+     void attachRotaryEncoderInterrupts();
 diff --git a/bin/generate-pager-family-emoji.py b/bin/generate-pager-family-emoji.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..c40608b974471c6ab6ddb72c1512dd65d3acc739
@@ -11448,20 +11983,42 @@ index 0000000000000000000000000000000000000000..690e4ffebd025709b1813a89963a4112
 +
 +#endif
 diff --git a/src/input/InputBroker.h b/src/input/InputBroker.h
-index 975c9d9f4a23a08427d93190043c1ba2bf0ab144..1e98d308e3b5ceb6e6539e4d34ec873b6374fd3d 100644
+index 975c9d9f4a23a08427d93190043c1ba2bf0ab144..de3824336156826bb5823a6edfc0797d5744a5dc 100644
 --- a/src/input/InputBroker.h
 +++ b/src/input/InputBroker.h
 @@ -55,6 +55,9 @@ typedef struct _InputEvent {
      unsigned char kbchar;
      uint16_t touchX;
      uint16_t touchY;
-+#ifdef PAGER_FAMILY_UI
++#if defined(PAGER_FAMILY_UI) || defined(T_LORA_PAGER)
 +    uint32_t physicalPressId = 0;
 +#endif
  } InputEvent;
  
  class InputPollable
-@@ -94,4 +97,4 @@ class InputBroker : public Observable<const InputEvent *>
+@@ -73,6 +76,10 @@ class InputBroker : public Observable<const InputEvent *>
+     InputBroker();
+     bool menuMode = true;
+     void registerSource(Observable<const InputEvent *> *source);
++#ifdef T_LORA_PAGER
++    bool wakeForPagerInput(const char *source);
++    void requestPagerWheelWake();
++#endif
+     void injectInputEvent(const InputEvent *event) { handleInputEvent(event); }
+ #if defined(HAS_FREE_RTOS) && !defined(ARCH_RP2040)
+     void requestPollSoon(InputPollable *pollable);
+@@ -85,6 +92,10 @@ class InputBroker : public Observable<const InputEvent *>
+     int handleInputEvent(const InputEvent *event);
+
+   private:
++#ifdef T_LORA_PAGER
++    uint32_t wakePressId = 0;
++    bool pagerWheelWakePending = false;
++#endif
+ #if defined(HAS_FREE_RTOS) && !defined(ARCH_RP2040)
+     QueueHandle_t inputEventQueue;
+     QueueHandle_t pollSoonQueue;
+@@ -94,4 +105,4 @@ class InputBroker : public Observable<const InputEvent *>
  };
  
  extern InputBroker *inputBroker;
@@ -11470,13 +12027,13 @@ index 975c9d9f4a23a08427d93190043c1ba2bf0ab144..1e98d308e3b5ceb6e6539e4d34ec873b
 +extern bool runASAP;
 diff --git a/src/input/PagerSelectPress.h b/src/input/PagerSelectPress.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..1e97270750d775f9ca6153a505283abc2a08b749
+index 0000000000000000000000000000000000000000..defe8e9117000f00540893d7ccfd5f58652ed991
 --- /dev/null
 +++ b/src/input/PagerSelectPress.h
 @@ -0,0 +1,34 @@
 +#pragma once
 +
-+#ifdef PAGER_FAMILY_UI
++#if defined(PAGER_FAMILY_UI) || defined(T_LORA_PAGER)
 +
 +#include <atomic>
 +#include <cstdint>
@@ -11509,18 +12066,26 @@ index 0000000000000000000000000000000000000000..1e97270750d775f9ca6153a505283abc
 +
 +#endif
 diff --git a/src/input/TCA8418KeyboardBase.cpp b/src/input/TCA8418KeyboardBase.cpp
-index 00aed99627c539d1a00d37f7bca03f7b65ee9349..adda809a42b44c8c7a4bc19dacbd72bc8140f579 100644
+index 00aed99627c539d1a00d37f7bca03f7b65ee9349..32770a84a0b71b966a0b00aa0640ddd3e283e663 100644
 --- a/src/input/TCA8418KeyboardBase.cpp
 +++ b/src/input/TCA8418KeyboardBase.cpp
-@@ -360,6 +360,23 @@ uint8_t TCA8418KeyboardBase::readRegister(uint8_t reg) const
+@@ -360,6 +360,31 @@ uint8_t TCA8418KeyboardBase::readRegister(uint8_t reg) const
      return 0;
  }
  
-+#ifdef PAGER_FAMILY_UI
++#if defined(PAGER_FAMILY_UI) || defined(T_LORA_PAGER)
 +bool TCA8418KeyboardBase::tryReadRegister(uint8_t reg, uint8_t &value) const
 +{
-+    if (!m_wire)
++    if (!m_wire) {
++#ifndef PAGER_FAMILY_UI
++        if (readCallback) {
++            value = 0;
++            readCallback(m_addr, reg, &value, 1); // Preserve the stock callback transport.
++            return true;
++        }
++#endif
 +        return false;
++    }
 +    m_wire->beginTransmission(m_addr);
 +    m_wire->write(reg);
 +    if (m_wire->endTransmission() != 0)
@@ -11536,7 +12101,7 @@ index 00aed99627c539d1a00d37f7bca03f7b65ee9349..adda809a42b44c8c7a4bc19dacbd72bc
  void TCA8418KeyboardBase::writeRegister(uint8_t reg, uint8_t value)
  {
      uint8_t data[2];
-@@ -374,4 +391,4 @@ void TCA8418KeyboardBase::writeRegister(uint8_t reg, uint8_t value)
+@@ -374,4 +399,4 @@ void TCA8418KeyboardBase::writeRegister(uint8_t reg, uint8_t value)
      if (writeCallback) {
          writeCallback(m_addr, data[0], &(data[1]), 1);
      }
@@ -11544,51 +12109,75 @@ index 00aed99627c539d1a00d37f7bca03f7b65ee9349..adda809a42b44c8c7a4bc19dacbd72bc
 \ No newline at end of file
 +}
 diff --git a/src/input/TCA8418KeyboardBase.h b/src/input/TCA8418KeyboardBase.h
-index e608c6da54355c707e17a26cbe276a64c4409d48..2ec46e069bad9fbb75b9b0b5b8fe0d3d1423487c 100644
+index e608c6da54355c707e17a26cbe276a64c4409d48..c75b8f456032a36c42a9c3148eec1c341f547948 100644
 --- a/src/input/TCA8418KeyboardBase.h
 +++ b/src/input/TCA8418KeyboardBase.h
 @@ -161,6 +161,9 @@ class TCA8418KeyboardBase
      bool pinMode(uint8_t pinnum, uint8_t mode);
      bool pinIRQMode(uint8_t pinnum, uint8_t mode); // MODE  FALLING or RISING
      uint8_t readRegister(uint8_t reg) const;
-+#ifdef PAGER_FAMILY_UI
++#if defined(PAGER_FAMILY_UI) || defined(T_LORA_PAGER)
 +    bool tryReadRegister(uint8_t reg, uint8_t &value) const;
 +#endif
      void writeRegister(uint8_t reg, uint8_t value);
  
    protected:
 diff --git a/src/input/kbI2cBase.h b/src/input/kbI2cBase.h
-index ae769dff85648c241c4ee41d35a7e2e41618a9c9..7f2d5c96ec564598fde94510d3e89841899847c5 100644
+index ae769dff85648c241c4ee41d35a7e2e41618a9c9..0b799bb2a6752cb575c6897e6661627ba5e364ae 100644
 --- a/src/input/kbI2cBase.h
 +++ b/src/input/kbI2cBase.h
-@@ -13,6 +13,9 @@ class KbI2cBase : public Observable<const InputEvent *>, public concurrency::OST
+@@ -8,11 +8,26 @@
+
+ class TCA8418KeyboardBase;
+
++#ifdef T_LORA_PAGER
++#include <atomic>
++enum class PagerKeyWake { Unavailable, Armed, Pending };
++#endif
++
+ class KbI2cBase : public Observable<const InputEvent *>, public concurrency::OSThread
+ {
    public:
      explicit KbI2cBase(const char *name);
      void toggleBacklight(bool on);
++#ifdef T_LORA_PAGER
++    ~KbI2cBase() override;
++    PagerKeyWake preparePagerKeyWake();
++    void suspendPagerKeyInterrupt();
++    void resumePagerKeyInterrupt(PagerKeyWake wake);
++    long tillRun(unsigned long now) override;
++#endif
 +#if defined(T_LORA_PAGER) && defined(PAGER_FAMILY_UI)
 +    bool capturePendingPagerKeys();
 +#endif
  
    protected:
      virtual int32_t runOnce() override;
-@@ -26,4 +29,4 @@ class KbI2cBase : public Observable<const InputEvent *>, public concurrency::OST
+@@ -26,4 +41,12 @@ class KbI2cBase : public Observable<const InputEvent *>, public concurrency::OST
      MPR121Keyboard MPRkeyboard;
      TCA8418KeyboardBase &TCAKeyboard;
      bool is_sym = false;
 -};
 \ No newline at end of file
++#ifdef T_LORA_PAGER
++    enum class IrqState : uint32_t { Quiet, Armed, Edge, LowRetry };
++    std::atomic<IrqState> keyIrq{IrqState::Quiet};
++    bool keyIrqConfigured = false;
++    bool keyIrqAttached = false;
++    static void onPagerKeyInterrupt(void *context);
++    void armPagerKeyInterrupt();
++#endif
 +};
 diff --git a/src/graphics/PagerFamilyHome.cpp b/src/graphics/PagerFamilyHome.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..d74a341a8b1a6d20a062cb045d4ddf2ad26cedf5
+index 0000000000000000000000000000000000000000..323c17adadad5c038c9bc2858d100ef7dee022fc
 --- /dev/null
 +++ b/src/graphics/PagerFamilyHome.cpp
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,74 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
 +
-+#include "gps/GPS.h"
 +#include "graphics/PagerFamilyHome.h"
 +#include "graphics/PagerFamilyHomeStore.h"
 +#include "graphics/PagerFamilyLocationData.h"
@@ -11603,27 +12192,27 @@ index 0000000000000000000000000000000000000000..d74a341a8b1a6d20a062cb045d4ddf2a
 +
 +constexpr uint32_t NEAR_HOME_METERS = 15;
 +
-+Fix localFix(Data::Position &position)
++Fix localFix(const FamilyGpsSnapshot &sample, Data::Position &position)
 +{
-+    if (getFamilyGpsAvailability() == FamilyGpsAvailability::Disabled)
++    if (sample.availability == FamilyGpsAvailability::Disabled)
 +        return Fix::Disabled;
-+    bool stale = false;
-+    if (!getFamilyGpsFix(position.latitudeI, position.longitudeI, position.sampleUtc, &stale))
-+        return stale ? Fix::Stale : Fix::NoFix;
++    if (sample.availability != FamilyGpsAvailability::Ready)
++        return sample.stale ? Fix::Stale : Fix::NoFix;
++    position = {sample.latitudeI, sample.longitudeI, sample.sampleUtc};
 +    if (!Data::validCoordinates({position.latitudeI, position.longitudeI}))
 +        return Fix::NoFix;
-+    return Data::isFresh(position, getFamilyGpsTime()) ? Fix::Ready : Fix::Stale;
++    return Data::isFresh(position, sample.nowUtc) ? Fix::Ready : Fix::Stale;
 +}
 +
 +} // namespace
 +
-+Status view()
++Status view(const FamilyGpsSnapshot &sample)
 +{
 +    Status status;
 +    Store::Coordinates home{};
 +    status.saved = Store::read(home) && Data::validCoordinates({home.latitudeI, home.longitudeI});
 +    Data::Position current{};
-+    status.fix = localFix(current);
++    status.fix = localFix(sample, current);
 +    if (status.saved && status.fix == Fix::Ready) {
 +        const auto navigation = Data::navigate({current.latitudeI, current.longitudeI}, {home.latitudeI, home.longitudeI});
 +        status.hasDistance = navigation.hasDistance;
@@ -11638,7 +12227,7 @@ index 0000000000000000000000000000000000000000..d74a341a8b1a6d20a062cb045d4ddf2a
 +SaveResult saveCurrent()
 +{
 +    Data::Position current{};
-+    switch (localFix(current)) {
++    switch (localFix(getFamilyGpsSnapshot(), current)) {
 +    case Fix::NoFix:
 +        return SaveResult::NoFix;
 +    case Fix::Stale:
@@ -11661,14 +12250,15 @@ index 0000000000000000000000000000000000000000..d74a341a8b1a6d20a062cb045d4ddf2a
 +#endif
 diff --git a/src/graphics/PagerFamilyHome.h b/src/graphics/PagerFamilyHome.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..bd2aee49a55c47a97f8efcb17ff7899989e2cf6b
+index 0000000000000000000000000000000000000000..4a56e12b121d76eae0c7011e4331da244efd32c4
 --- /dev/null
 +++ b/src/graphics/PagerFamilyHome.h
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,29 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
 +
++#include "gps/FamilyGpsFix.h"
 +#include <cstdint>
 +
 +namespace graphics::PagerFamilyHome
@@ -11686,7 +12276,7 @@ index 0000000000000000000000000000000000000000..bd2aee49a55c47a97f8efcb17ff78999
 +    const char *direction = "";
 +};
 +
-+Status view();
++Status view(const FamilyGpsSnapshot &sample = getFamilyGpsSnapshot());
 +SaveResult saveCurrent();
 +bool clear();
 +
@@ -11890,12 +12480,13 @@ index 7e07414cd025aad6c23f5603cc509a516741fad4..0f1ce052c6430761c375dbf789261e2d
          // No other input events handled here
 diff --git a/src/graphics/PagerFamilyDisplayDiff.h b/src/graphics/PagerFamilyDisplayDiff.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..61fb429d515b9e61e7e380858a0dfda47c48f26e
+index 0000000000000000000000000000000000000000..c961d7943967d2c8813b5ac507be6691b60c48d7
 --- /dev/null
 +++ b/src/graphics/PagerFamilyDisplayDiff.h
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,80 @@
 +#pragma once
 +
++#include "PagerPanelRows.h"
 +#include <algorithm>
 +#include <cstdint>
 +#include <cstring>
@@ -11948,37 +12539,29 @@ index 0000000000000000000000000000000000000000..61fb429d515b9e61e7e380858a0dfda4
 +        visit(left, top, right - left, bottom - top);
 +}
 +
-+// LovyanGFX takes the source stride from the image width, then clips the transfer
-+// to the active window. Keep the full framebuffer stride even for a narrow region.
 +template <typename Panel>
-+bool present(Panel &panel, const uint16_t *frame, uint16_t *previous, int width, int height, bool force)
++bool present(Panel &panel, const uint16_t *frame, const uint16_t *previous, int width, int height, bool force)
 +{
-+    int32_t clipX, clipY, clipWidth, clipHeight;
-+    panel.getClipRect(&clipX, &clipY, &clipWidth, &clipHeight);
-+    const bool fullClip = clipX == 0 && clipY == 0 && clipWidth == width && clipHeight == height;
-+    const bool savedSwap = panel.getSwapBytes();
-+    panel.setSwapBytes(true);
-+    if (force || !previous || !fullClip) {
-+        panel.pushImage(0, 0, width, height, frame);
-+        if (previous && fullClip)
-+            memcpy(previous, frame, width * height * sizeof(*frame));
-+    } else {
-+        changedRegions(frame, previous, width, height, [&](int x, int y, int w, int h) {
-+            panel.setClipRect(x, y, w, h);
-+            panel.pushImage(0, y, width, h, frame + y * width);
-+            if (w == width) {
-+                memcpy(previous + y * width, frame + y * width, h * width * sizeof(*frame));
-+            } else {
-+                for (int row = y; row < y + h; ++row) {
-+                    const int offset = row * width + x;
-+                    memcpy(previous + offset, frame + offset, w * sizeof(*frame));
-+                }
-+            }
++    int32_t cx, cy, cw, ch;
++    panel.getClipRect(&cx, &cy, &cw, &ch);
++    cw = std::min<int>(cw, width - cx);
++    ch = std::min<int>(ch, height - cy);
++    const bool full = cx == 0 && cy == 0 && cw == width && ch == height;
++    auto write = [&](int x, int y, int w, int h) {
++        PagerPanelRows::writeWindow(panel, x, y, w, h, [&](int row, uint16_t *slot) {
++            const auto *src = frame + row * width + x;
++            if (slot)
++                memcpy(slot, src, w * sizeof(*src));
++            return src;
 +        });
-+        panel.setClipRect(clipX, clipY, clipWidth, clipHeight);
++    };
++    if (force || !previous || !full) {
++        if (cw > 0 && ch > 0)
++            write(cx, cy, cw, ch);
++    } else {
++        changedRegions(frame, previous, width, height, write);
 +    }
-+    panel.setSwapBytes(savedSwap);
-+    return fullClip;
++    return full;
 +}
 +} // namespace graphics::PagerFamilyDisplay
 diff --git a/src/graphics/PagerFamilyFrameSchedule.h b/src/graphics/PagerFamilyFrameSchedule.h
@@ -12039,7 +12622,7 @@ index 0000000000000000000000000000000000000000..ff3f0cab9432b9dafa8a1dfc07ba73b3
 +
 +} // namespace graphics
 diff --git a/src/AudioThread.h b/src/AudioThread.h
-index 1129ee087ec72498c3c34bb653733b8e1216f8c3..fcdde9c966555b11a26029afa915c426d226f713 100644
+index 1129ee087ec72498c3c34bb653733b8e1216f8c3..c757ae1d3630288e49800e557d1889dd8b4eeb79 100644
 --- a/src/AudioThread.h
 +++ b/src/AudioThread.h
 @@ -11,6 +11,9 @@
@@ -12052,23 +12635,28 @@ index 1129ee087ec72498c3c34bb653733b8e1216f8c3..fcdde9c966555b11a26029afa915c426
 
  #ifdef USE_XL9555
  #include "ExtensionIOXL9555.hpp"
-@@ -22,24 +25,40 @@ extern ExtensionIOXL9555 io;
+@@ -22,24 +25,59 @@ extern ExtensionIOXL9555 io;
  class AudioThread : public concurrency::OSThread
  {
    public:
 +#ifdef T_LORA_PAGER
-+    // Playback is driven by its caller. There is no idle audio work to schedule.
++    // Ringtones are pumped by the caller. Register only if speech needs deferred cleanup.
 +    AudioThread() : OSThread("Audio", 0, nullptr) { initOutput(); }
++    ~AudioThread() override
++    {
++        if (speechTaskRegistered)
++            concurrency::mainController.remove(this);
++    }
 +#else
      AudioThread() : OSThread("Audio") { initOutput(); }
 +#endif
 
 -    void beginRttl(const void *data, uint32_t len)
-+    void beginRttl(const char *tone)
++    void beginRttl(const char *tone, [[maybe_unused]] bool cooperative = true)
      {
- #ifdef T_LORA_PAGER
-         io.digitalWrite(EXPANDS_AMP_EN, HIGH);
- #endif
+-#ifdef T_LORA_PAGER
+-        io.digitalWrite(EXPANDS_AMP_EN, HIGH);
+-#endif
          setCPUFast(true);
 -        rtttlFile = std::unique_ptr<AudioFileSourcePROGMEM>(new AudioFileSourcePROGMEM(data, len));
 +        // Keep the terminator in the pinned decoder's copy, including after a final octave digit.
@@ -12076,10 +12664,16 @@ index 1129ee087ec72498c3c34bb653733b8e1216f8c3..fcdde9c966555b11a26029afa915c426
          i2sRtttl = std::unique_ptr<AudioGeneratorRTTTL>(new AudioGeneratorRTTTL());
 -        i2sRtttl->begin(rtttlFile.get(), audioOut.get());
 +#ifdef T_LORA_PAGER
-+        audioOut->startRingtone();
++        if (speechTaskRegistered)
++            disable();
++        audioOut->startRingtone(cooperative);
 +#endif
 +        if (!i2sRtttl->begin(rtttlFile.get(), audioOut.get()))
 +            stop();
++#ifdef T_LORA_PAGER
++        else
++            setAmplifier(true);
++#endif
      }
 
      // Also handles actually playing the RTTTL, needs to be called in loop
@@ -12087,8 +12681,19 @@ index 1129ee087ec72498c3c34bb653733b8e1216f8c3..fcdde9c966555b11a26029afa915c426
      {
          if (i2sRtttl != nullptr) {
 +#ifdef T_LORA_PAGER
-+            if (i2sRtttl->isRunning() && i2sRtttl->loop())
-+                return !audioOut->failed();
++            // The generator also yields at every note boundary. Continue
++            // filling available DMA room across short notes, within a bounded
++            // slice of work for the cooperative scheduler.
++            for (unsigned note = 0; note < 8 && i2sRtttl->isRunning(); ++note) {
++                if (!i2sRtttl->loop())
++                    break;
++                if (audioOut->failed())
++                    return false;
++                if (audioOut->hasPendingFrames())
++                    return true;
++            }
++            if (i2sRtttl->isRunning())
++                return true;
 +            return audioOut->draining();
 +#else
              return i2sRtttl->isRunning() && i2sRtttl->loop();
@@ -12096,8 +12701,96 @@ index 1129ee087ec72498c3c34bb653733b8e1216f8c3..fcdde9c966555b11a26029afa915c426
          }
          return false;
      }
-@@ -91,13 +110,21 @@ class AudioThread : public concurrency::OSThread
+@@ -55,7 +93,11 @@ class AudioThread : public concurrency::OSThread
+
+         setCPUFast(false);
+ #ifdef T_LORA_PAGER
+-        io.digitalWrite(EXPANDS_AMP_EN, LOW);
++        if (audioOut->isSpeech())
++            audioOut->stop();
++        if (speechTaskRegistered)
++            disable();
++        setAmplifier(false);
+ #endif
+     }
+
+@@ -64,40 +106,92 @@ class AudioThread : public concurrency::OSThread
+         if (i2sRtttl != nullptr) {
+             i2sRtttl->stop();
+             i2sRtttl = nullptr;
++            rtttlFile = nullptr;
+         }
+
+ #ifdef T_LORA_PAGER
+-        io.digitalWrite(EXPANDS_AMP_EN, HIGH);
++        // SAM ignores begin()'s return value and waits for samples to be
++        // consumed. Acquire the output before entering its synchronous loop.
++        if (!speechTaskRegistered) {
++            if (!concurrency::mainController.add(this)) {
++                setAmplifier(false);
++                return;
++            }
++            speechTaskRegistered = true;
++        }
++        disable();
++        audioOut->startSpeech();
++        if (!audioOut->SetRate(22050) || !audioOut->begin()) {
++            stop();
++            return;
++        }
++        setAmplifier(true);
+ #endif
+         auto sam = std::unique_ptr<ESP8266SAM>(new ESP8266SAM);
+-        sam->Say(audioOut.get(), text);
+-        setCPUFast(false);
+ #ifdef T_LORA_PAGER
+-        io.digitalWrite(EXPANDS_AMP_EN, LOW);
++        if (!sam->Say(audioOut.get(), text) || audioOut->failed()) {
++            stop();
++            return;
++        }
++        // Let the main loop serve the final DMA frames and release the codec.
++        enabled = true;
++        setIntervalFromNow(0);
++#else
++        sam->Say(audioOut.get(), text);
+ #endif
++        setCPUFast(false);
+     }
+
+   protected:
+     int32_t runOnce() override
+     {
++#ifdef T_LORA_PAGER
++        if (audioOut->isSpeech()) {
++            if (audioOut->draining())
++                return 10;
++            audioOut->stop();
++            setAmplifier(false);
++        }
++        return disable();
++#else
+         canSleep = true; // Assume we should not keep the board awake
+
+         // if (i2sRtttl != nullptr && i2sRtttl->isRunning()) {
+         //     i2sRtttl->loop();
+         // }
+         return AUDIO_THREAD_INTERVAL_MS;
++#endif
+     }
+
    private:
++#ifdef T_LORA_PAGER
++    bool amplifierEnabled = false;
++    bool speechTaskRegistered = false;
++    void setAmplifier(bool enabled)
++    {
++        if (amplifierEnabled != enabled) {
++            io.digitalWrite(EXPANDS_AMP_EN, enabled ? HIGH : LOW);
++            amplifierEnabled = enabled;
++        }
++    }
++#endif
      void initOutput()
      {
 +#ifdef T_LORA_PAGER
@@ -12120,43 +12813,98 @@ index 1129ee087ec72498c3c34bb653733b8e1216f8c3..fcdde9c966555b11a26029afa915c426
  };
 diff --git a/src/PagerRingtoneI2S.h b/src/PagerRingtoneI2S.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..9a677899c261892b52fa96595f8db71b48b98a3a
+index 0000000000000000000000000000000000000000..063fbfe279d3013fc62541492b3d8032b4e7a2e8
 --- /dev/null
 +++ b/src/PagerRingtoneI2S.h
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,176 @@
 +#pragma once
 +
 +#include <AudioOutputI2S.h>
 +#include <cstring>
 +#include <driver/i2s.h>
 +
-+// Keep the library's I2S installation, GPIO, sample rate and gain. Its RTTTL
-+// decoder emits one 16-bit stereo frame at a time; submit those in small runs
-+// to avoid entering the ESP-IDF driver for every frame.
++// The pinned RTTTL decoder produces one stereo frame at a time. Submit short
++// runs on the Pager's external codec while retaining the library's sample gain.
 +class PagerRingtoneI2S final : public AudioOutputI2S
 +{
 +  public:
-+    PagerRingtoneI2S() : AudioOutputI2S(1, EXTERNAL_I2S) { SetMclk(false); } // Use the driver's default MCLK frequency.
++    PagerRingtoneI2S() : AudioOutputI2S(1, EXTERNAL_I2S) {}
 +
-+    void startRingtone()
++    bool begin() override
 +    {
++        if (i2sOn)
++            return true;
++
++        // The library continues after a rejected driver install. Only touch
++        // pins/DMA after this instance has acquired the Pager's TX port.
++        const auto port = static_cast<i2s_port_t>(portNo);
++        i2s_config_t cfg{};
++        cfg.mode = static_cast<i2s_mode_t>(I2S_MODE_MASTER | I2S_MODE_TX);
++        cfg.sample_rate = hertz;
++        cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
++        cfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
++        cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
++        cfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
++        cfg.dma_buf_count = dma_buf_count;
++        cfg.dma_buf_len = descriptorFrames;
++        cfg.tx_desc_auto_clear = true;
++        cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
++        cfg.bits_per_chan = I2S_BITS_PER_CHAN_DEFAULT;
++        auto result = i2s_driver_install(port, &cfg, 0, nullptr);
++        if (result == ESP_ERR_NO_MEM && cfg.dma_buf_count > stockDescriptors) {
++            cfg.dma_buf_count = stockDescriptors;
++            result = i2s_driver_install(port, &cfg, 0, nullptr);
++        }
++        if (result != ESP_OK)
++            return false;
++        const i2s_pin_config_t pins{.mck_io_num = mclkPin, .bck_io_num = bclkPin, .ws_io_num = wclkPin,
++                                    .data_out_num = doutPin, .data_in_num = I2S_PIN_NO_CHANGE};
++        if (i2s_set_pin(port, &pins) != ESP_OK || i2s_zero_dma_buffer(port) != ESP_OK) {
++            i2s_driver_uninstall(port);
++            return false;
++        }
++        dma_buf_count = cfg.dma_buf_count; // Drain the ring that actually owns this port.
++        i2sOn = true;
++        return true;
++    }
++
++    bool SetRate(int hz) override
++    {
++        if (i2sOn && hz != hertz && i2s_set_sample_rates(static_cast<i2s_port_t>(portNo), hz) != ESP_OK)
++            return false;
++        return AudioOutput::SetRate(hz);
++    }
++
++    void startRingtone(bool cooperative)
++    {
++        if (!i2sOn)
++            dma_buf_count = cooperative ? ringtoneDescriptors : stockDescriptors;
 +        if (state != State::Idle && i2sOn)
 +            i2s_zero_dma_buffer(static_cast<i2s_port_t>(portNo));
 +        state = State::Playing;
 +        frameCount = submitted = 0;
++        speech = waitingForSpace = false;
 +    }
 +
++    void startSpeech()
++    {
++        startRingtone(false);
++        speech = true;
++    }
++
++    bool isSpeech() const { return speech; }
 +    bool failed() const { return state == State::Failed; }
++    bool hasPendingFrames() const { return frameCount != 0; }
 +
 +    bool ConsumeSample(int16_t sample[2]) override
 +    {
 +        if (state == State::Idle)
 +            return AudioOutputI2S::ConsumeSample(sample); // SAM uses its own sample format.
 +        if (state != State::Playing || !i2sOn || (frameCount == blockFrames && !loop()))
-+            return false;
++            return speech && failed(); // SAM retries forever on false; discard remaining synthesis after a permanent error.
 +
 +        const uint32_t left = static_cast<uint16_t>(Amplify(sample[LEFTCHANNEL]));
-+        const uint32_t right = static_cast<uint16_t>(Amplify(sample[RIGHTCHANNEL]));
++        const uint32_t right = speech ? left : static_cast<uint16_t>(Amplify(sample[RIGHTCHANNEL]));
 +        frames[frameCount++] = left | (right << 16);
 +        return true;
 +    }
@@ -12185,8 +12933,7 @@ index 0000000000000000000000000000000000000000..9a677899c261892b52fa96595f8db71b
 +            if (!loop())
 +                return !failed();
 +            std::memset(frames, 0, sizeof(frames));
-+            // The pinned AudioOutputI2S config uses 128 stereo frames per descriptor.
-+            silenceBytes = (dma_buf_count + 1) * 128 * sizeof(frames[0]);
++            silenceBytes = (dma_buf_count + 1) * descriptorFrames * sizeof(frames[0]);
 +            state = State::Draining;
 +        }
 +        while (state == State::Draining && silenceBytes) {
@@ -12204,6 +12951,7 @@ index 0000000000000000000000000000000000000000..9a677899c261892b52fa96595f8db71b
 +    bool stop() override
 +    {
 +        state = State::Idle;
++        speech = false;
 +        frameCount = submitted = 0;
 +        return AudioOutputI2S::stop();
 +    }
@@ -12214,31 +12962,58 @@ index 0000000000000000000000000000000000000000..9a677899c261892b52fa96595f8db71b
 +        size_t written = 0;
 +        if (i2s_write(static_cast<i2s_port_t>(portNo), data, bytes, &written, 0) != ESP_OK)
 +            state = State::Failed;
++        // At 22.05 kHz this is more than two whole ring revolutions. Only
++        // synchronous SAM needs a guard against a stopped DMA clock.
++        if (speech && !written) {
++            const uint32_t now = millis();
++            if (!waitingForSpace) {
++                stalledAt = now;
++                waitingForSpace = true;
++            } else if (now - stalledAt >= 100) {
++                state = State::Failed;
++            }
++        } else {
++            waitingForSpace = false;
++        }
 +        return written;
 +    }
 +
 +    enum class State { Idle, Playing, Draining, Failed };
++    static constexpr size_t descriptorFrames = 128;
++    static constexpr int stockDescriptors = 8;
++    // Ten writable descriptors cover a near-full screen transfer at 40 MHz.
++    static constexpr int ringtoneDescriptors = 11;
 +    static constexpr size_t blockFrames = 32;
 +    uint32_t frames[blockFrames];
 +    size_t frameCount = 0;
 +    size_t submitted = 0;
 +    size_t silenceBytes = 0;
 +    State state = State::Idle;
++    uint32_t stalledAt = 0;
++    bool speech = false;
++    bool waitingForSpace = false;
 +};
 diff --git a/src/buzz/buzz.cpp b/src/buzz/buzz.cpp
-index 6692d996dfa5b8f8987d5450dffd97b7b3ae407a..3d22147a72c3b62d4085a29b843d1665c787e196 100644
+index 6692d996dfa5b8f8987d5450dffd97b7b3ae407a..f4efb3d2d32e56055030bbeb8e2cd8a83e197be9 100644
 --- a/src/buzz/buzz.cpp
 +++ b/src/buzz/buzz.cpp
-@@ -90,7 +90,7 @@ void playTonesRTTTL(const ToneDuration *tone_durations, int size)
+@@ -90,10 +90,14 @@ void playTonesRTTTL(const ToneDuration *tone_durations, int size)
          snprintf(noteStr, sizeof(noteStr), "%s,%d", note.c_str(), dur);
          strncat(rtttl, noteStr, sizeof(rtttl) - strlen(rtttl) - 1);
 
 -        audioThread->beginRttl(rtttl, strlen(rtttl));
-+        audioThread->beginRttl(rtttl);
++        audioThread->beginRttl(rtttl, false);
          while (audioThread->isPlaying()) {
              delay(10);
          }
-@@ -265,4 +265,4 @@ void play4ClickUp()
++#ifdef T_LORA_PAGER
++        // This caller owns the whole synchronous tone, including amplifier shutdown.
++        audioThread->stop();
++#endif
+         return;
+     }
+ }
+@@ -265,4 +269,4 @@ void play4ClickUp()
      // Quick high-pitched notes with trills
      ToneDuration melody[] = {{NOTE_F5, 50}, {NOTE_G6, 45}, {NOTE_E7, 60}};
      playTones(melody, sizeof(melody) / sizeof(ToneDuration));
@@ -12247,34 +13022,32 @@ index 6692d996dfa5b8f8987d5450dffd97b7b3ae407a..3d22147a72c3b62d4085a29b843d1665
 +}
 diff --git a/src/graphics/PagerMonoDisplay.h b/src/graphics/PagerMonoDisplay.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..b9c770d8f3e3580691b7ddb8978b030be8a0da88
+index 0000000000000000000000000000000000000000..669a18834d232dabf9c24acc8bcdb9f3faf1e212
 --- /dev/null
 +++ b/src/graphics/PagerMonoDisplay.h
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,79 @@
 +#pragma once
 +
++#include "PagerPanelRows.h"
 +#include <algorithm>
 +#include <cstdint>
 +#include <cstring>
 +
 +namespace graphics::PagerMonoDisplay
 +{
-+// OLEDDisplay packs eight vertical pixels in each byte. The line buffer holds
-+// RGB565 words in panel byte order and is reused only after a synchronous write.
++// OLEDDisplay packs eight vertical pixels in each byte.
 +template <typename Panel>
 +void writeWindow(Panel &panel, const uint8_t *frame, int stride, int x, int y, int w, int h, uint16_t *line, uint16_t ink,
 +                 uint16_t paper)
 +{
-+    panel.startWrite();
-+    panel.setAddrWindow(x, y, w, h);
-+    for (int row = y; row < y + h; ++row) {
++    PagerPanelRows::writeWindow(panel, x, y, w, h, [&](int row, uint16_t *slot) {
++        auto *dest = slot ? slot : line;
 +        const uint8_t *columns = frame + row / 8 * stride + x;
 +        const uint8_t mask = 1U << (row % 8);
 +        for (int i = 0; i < w; ++i)
-+            line[i] = (columns[i] & mask) ? ink : paper;
-+        panel.writePixels(line, w, false);
-+    }
-+    panel.endWrite();
++            dest[i] = (columns[i] & mask) ? ink : paper;
++        return dest;
++    });
 +}
 +
 +template <typename Panel>
@@ -12332,3 +13105,568 @@ index 0000000000000000000000000000000000000000..b9c770d8f3e3580691b7ddb8978b030b
 +    return true;
 +}
 +} // namespace graphics::PagerMonoDisplay
+diff --git a/src/MessageStore.cpp b/src/MessageStore.cpp
+index d851d68ca152a1978bc5dd80d5245ca0dd66dabd..eb05f59c85f50c5ec30a491574459f8195acf203 100644
+--- a/src/MessageStore.cpp
++++ b/src/MessageStore.cpp
+@@ -7,7 +7,8 @@
+ #include "SafeFile.h"
+ #include "gps/RTC.h"
+ #include "graphics/draw/MessageRenderer.h"
+-#include <cstring> // memcpy
++#include <algorithm>
++#include <cstring>
+
+ #ifndef MESSAGE_TEXT_POOL_SIZE
+ #define MESSAGE_TEXT_POOL_SIZE (MAX_MESSAGES_SAVED * MAX_MESSAGE_SIZE)
+@@ -36,25 +37,6 @@ static inline void resetMessagePool()
+     memset(g_messagePool, 0, MESSAGE_TEXT_POOL_SIZE);
+ }
+
+-// Allocate text in pool and return offset
+-// If not enough space remains, wrap around (ring buffer style)
+-static inline uint16_t storeTextInPool(const char *src, size_t len)
+-{
+-    if (len >= MAX_MESSAGE_SIZE)
+-        len = MAX_MESSAGE_SIZE - 1;
+-
+-    // Wrap pool if out of space
+-    if (g_poolWritePos + len + 1 >= MESSAGE_TEXT_POOL_SIZE) {
+-        g_poolWritePos = 0;
+-    }
+-
+-    uint16_t offset = g_poolWritePos;
+-    memcpy(&g_messagePool[g_poolWritePos], src, len);
+-    g_messagePool[g_poolWritePos + len] = '\0';
+-    g_poolWritePos += (len + 1);
+-    return offset;
+-}
+-
+ // Retrieve a const pointer to message text by offset
+ static inline const char *getTextFromPool(uint16_t offset)
+ {
+@@ -76,35 +58,74 @@ static inline void assignTimestamp(StoredMessage &sm)
+     }
+ }
+
+-// Generic push with cap (used by live + persisted queues)
+-template <typename T> static inline void pushWithLimit(std::deque<T> &queue, const T &msg)
+-{
+-    if (queue.size() >= MAX_MESSAGES_SAVED)
+-        queue.pop_front();
+-    queue.push_back(msg);
+-}
+-
+-template <typename T> static inline void pushWithLimit(std::deque<T> &queue, T &&msg)
+-{
+-    if (queue.size() >= MAX_MESSAGES_SAVED)
+-        queue.pop_front();
+-    queue.emplace_back(std::move(msg));
+-}
+-
+ MessageStore::MessageStore(const std::string &label)
+ {
+     filename = "/Messages_" + label + ".msgs";
+     resetMessagePool(); // initialize text pool on boot
+ }
+
+-// Live message handling (RAM only)
+-void MessageStore::addLiveMessage(StoredMessage &&msg)
+-{
+-    pushWithLimit(liveMessages, std::move(msg));
+-}
+-void MessageStore::addLiveMessage(const StoredMessage &msg)
+-{
+-    pushWithLimit(liveMessages, msg);
++static size_t historyTextLength(const char *src, size_t bytes)
++{
++    constexpr size_t cap = std::min<size_t>(MAX_MESSAGE_SIZE, MESSAGE_TEXT_POOL_SIZE) - 1;
++    const size_t len = strnlen(src, std::min(bytes, cap));
++#ifdef T_LORA_PAGER
++    // The first excluded byte must continue the last character. Exact-length
++    // input and previously stored NUL-terminated records keep their original bytes.
++    if (len && len == cap && bytes > len && (static_cast<uint8_t>(src[len]) & 0xc0) == 0x80) {
++        for (size_t tail = 1; tail <= 3 && tail <= len; ++tail) {
++            const auto lead = static_cast<uint8_t>(src[len - tail]);
++            if ((lead & 0xc0) == 0x80)
++                continue;
++            if ((tail < 2 && lead >= 0xc2 && lead <= 0xdf) || (tail < 3 && lead >= 0xe0 && lead <= 0xef) ||
++                (lead >= 0xf0 && lead <= 0xf4))
++                return len - tail;
++            break;
++        }
++    }
++#endif
++    return len;
++}
++
++// Append metadata and its text together so a retained message always owns its bytes.
++void MessageStore::addLiveMessage(StoredMessage msg, const char *src, size_t bytes)
++{
++    static_assert(MAX_MESSAGES_SAVED > 0 && MESSAGE_TEXT_POOL_SIZE > 0 && MESSAGE_TEXT_POOL_SIZE <= UINT16_MAX);
++    if (liveMessages.size() >= MAX_MESSAGES_SAVED)
++        liveMessages.pop_front();
++
++    msg.textOffset = UINT16_MAX;
++    msg.textLength = 0;
++    if (g_messagePool) {
++        const size_t len = historyTextLength(src, bytes);
++#if defined(T_LORA_PAGER) && MESSAGE_TEXT_POOL_SIZE >= MAX_MESSAGES_SAVED * MAX_MESSAGE_SIZE
++        // One fixed slot per retained message. Erasing any thread frees its slots.
++        bool used[MAX_MESSAGES_SAVED]{};
++        for (const auto &m : liveMessages) {
++            if (m.textOffset != UINT16_MAX)
++                used[m.textOffset / MAX_MESSAGE_SIZE] = true;
++        }
++        size_t slot = 0;
++        while (used[slot])
++            ++slot;
++        g_poolWritePos = slot * MAX_MESSAGE_SIZE;
++#else
++        if (g_poolWritePos + len + 1 > MESSAGE_TEXT_POOL_SIZE)
++            g_poolWritePos = 0;
++#ifdef T_LORA_PAGER
++        // An explicitly smaller shared pool may run out of bytes before entries.
++        const auto overwritten = [&](const StoredMessage &m) {
++            return m.textOffset < g_poolWritePos + len + 1 && g_poolWritePos <= size_t(m.textOffset) + m.textLength;
++        };
++        liveMessages.erase(std::remove_if(liveMessages.begin(), liveMessages.end(), overwritten), liveMessages.end());
++#endif
++#endif
++        msg.textOffset = g_poolWritePos;
++        msg.textLength = len;
++        memmove(g_messagePool + g_poolWritePos, src, len);
++        g_messagePool[g_poolWritePos + len] = '\0';
++        g_poolWritePos += len + 1;
++    }
++    liveMessages.push_back(msg);
+ }
+
+ #if ENABLE_MESSAGE_PERSISTENCE
+@@ -137,7 +158,7 @@ static inline void markMessageStoreUnsaved()
+ // Called periodically from the main loop in main.cpp
+ static inline void autosaveTick(MessageStore *store)
+ {
+-    if (!store)
++    if (!store || !g_messagePool)
+         return;
+
+     uint32_t now = millis();
+@@ -169,9 +190,6 @@ const StoredMessage &MessageStore::addFromPacket(const meshtastic_MeshPacket &pa
+     sm.channelIndex = packet.channel;
+
+     const char *payload = reinterpret_cast<const char *>(packet.decoded.payload.bytes);
+-    size_t len = strnlen(payload, MAX_MESSAGE_SIZE - 1);
+-    sm.textOffset = storeTextInPool(payload, len);
+-    sm.textLength = len;
+
+     // Determine sender
+     uint32_t localNode = nodeDB->getNodeNum();
+@@ -189,7 +207,7 @@ const StoredMessage &MessageStore::addFromPacket(const meshtastic_MeshPacket &pa
+         sm.ackStatus = AckStatus::ACKED;
+     }
+
+-    addLiveMessage(sm);
++    addLiveMessage(sm, payload, std::min<size_t>(packet.decoded.payload.size, sizeof(packet.decoded.payload.bytes)));
+
+ #if ENABLE_MESSAGE_PERSISTENCE
+     markMessageStoreUnsaved();
+@@ -208,8 +226,6 @@ void MessageStore::addFromString(uint32_t sender, uint8_t channelIndex, const st
+
+     sm.sender = sender;
+     sm.channelIndex = channelIndex;
+-    sm.textOffset = storeTextInPool(text.c_str(), text.size());
+-    sm.textLength = text.size();
+
+     // Use the provided destination
+     sm.dest = sender;
+@@ -218,7 +234,7 @@ void MessageStore::addFromString(uint32_t sender, uint8_t channelIndex, const st
+     // Outgoing messages always start with unknown ack status
+     sm.ackStatus = AckStatus::NONE;
+
+-    addLiveMessage(sm);
++    addLiveMessage(sm, text.c_str(), text.size());
+
+ #if ENABLE_MESSAGE_PERSISTENCE
+     markMessageStoreUnsaved();
+@@ -262,12 +278,13 @@ static inline void writeMessageRecord(SafeFile &f, const StoredMessage &m)
+ }
+
+ // Deserialize one StoredMessage from flash; returns false on short read
+-static inline bool readMessageRecord(File &f, StoredMessage &m)
++static inline bool readMessageRecord(File &f, MessageStore &store)
+ {
+     StoredMessageRecord rec = {};
+     if (f.readBytes(reinterpret_cast<char *>(&rec), sizeof(rec)) != sizeof(rec))
+         return false;
+
++    StoredMessage m;
+     m.timestamp = rec.timestamp;
+     m.sender = rec.sender;
+     m.channelIndex = rec.channelIndex;
+@@ -275,18 +292,15 @@ static inline bool readMessageRecord(File &f, StoredMessage &m)
+     m.isBootRelative = rec.isBootRelative;
+     m.ackStatus = static_cast<AckStatus>(rec.ackStatus);
+     m.type = static_cast<MessageType>(rec.type);
+-    m.textLength = rec.textLength;
+-
+-    // 💡 Re-store text into pool and update offset
+-    m.textLength = strnlen(rec.text, MAX_MESSAGE_SIZE - 1);
+-    m.textOffset = storeTextInPool(rec.text, m.textLength);
+-
++    store.addLiveMessage(m, rec.text, sizeof(rec.text));
+     return true;
+ }
+
+ void MessageStore::saveToFlash()
+ {
+ #ifdef FSCom
++    if (!g_messagePool)
++        return; // Preserve the last readable on-flash history.
+     // Ensure root exists
+     spiLock->lock();
+     FSCom.mkdir("/");
+@@ -334,10 +348,8 @@ void MessageStore::loadFromFlash()
+         count = MAX_MESSAGES_SAVED;
+
+     for (uint8_t i = 0; i < count; ++i) {
+-        StoredMessage m;
+-        if (!readMessageRecord(f, m))
++        if (!readMessageRecord(f, *this))
+             break;
+-        liveMessages.push_back(m);
+     }
+
+     f.close();
+@@ -373,28 +385,19 @@ void MessageStore::clearAllMessages()
+ #endif
+ }
+
+-// Internal helper: erase first or last message matching a predicate
+-template <typename Predicate> static void eraseIf(std::deque<StoredMessage> &deque, Predicate pred, bool fromBack = false)
++template <typename Predicate> static void eraseIf(std::deque<StoredMessage> &messages, Predicate pred, bool oldestOnly = true)
+ {
+-    if (fromBack) {
+-        // Iterate from the back and erase all matches from the end
+-        for (auto it = deque.rbegin(); it != deque.rend();) {
+-            if (pred(*it)) {
+-                it = std::deque<StoredMessage>::reverse_iterator(deque.erase(std::next(it).base()));
+-            } else {
+-                ++it;
+-            }
+-        }
+-    } else {
+-        // Manual forward search to erase all matches
+-        for (auto it = deque.begin(); it != deque.end();) {
+-            if (pred(*it)) {
+-                it = deque.erase(it);
+-            } else {
+-                ++it;
+-            }
+-        }
++#ifdef T_LORA_PAGER
++    if (oldestOnly) {
++        auto first = std::find_if(messages.begin(), messages.end(), pred);
++        if (first != messages.end())
++            messages.erase(first);
++        return;
+     }
++#else
++    (void)oldestOnly;
++#endif
++    messages.erase(std::remove_if(messages.begin(), messages.end(), pred), messages.end());
+ }
+
+ // Delete oldest message (RAM + persisted queue)
+@@ -496,12 +499,6 @@ const char *MessageStore::getText(const StoredMessage &msg)
+     return getTextFromPool(msg.textOffset);
+ }
+
+-uint16_t MessageStore::storeText(const char *src, size_t len)
+-{
+-    // Wrapper around the internal helper
+-    return storeTextInPool(src, len);
+-}
+-
+ #if ENABLE_MESSAGE_PERSISTENCE
+ void messageStoreAutosaveTick()
+ {
+diff --git a/src/MessageStore.h b/src/MessageStore.h
+index 77271f1c9d9d42784db0208efdd8a6ca549652c7..787e06b454cfe446a3b4de434fe4f1c73593f4f6 100644
+--- a/src/MessageStore.h
++++ b/src/MessageStore.h
+@@ -35,7 +35,7 @@
+ #define MAX_MESSAGES_SAVED MESSAGE_HISTORY_LIMIT
+
+ // Maximum text payload size per message in bytes.
+-// This still defines the max message length, but we no longer reserve this space per message.
++// Includes the trailing NUL.
+ #define MAX_MESSAGE_SIZE 220
+
+ // Total shared text pool size for all messages combined.
+@@ -86,8 +86,7 @@ class MessageStore
+     explicit MessageStore(const std::string &label);
+
+     // Live RAM methods (always current, used by UI and runtime)
+-    void addLiveMessage(StoredMessage &&msg);
+-    void addLiveMessage(const StoredMessage &msg); // convenience overload
++    void addLiveMessage(StoredMessage msg, const char *text, size_t bytes);
+     const std::deque<StoredMessage> &getLiveMessages() const { return liveMessages; }
+
+     // Add new messages from packets or manual input
+@@ -121,12 +120,6 @@ class MessageStore
+     // Retrieve the C-string text for a stored message
+     static const char *getText(const StoredMessage &msg);
+
+-    // Allocate text into pool (used by sender-side code)
+-    static uint16_t storeText(const char *src, size_t len);
+-
+-    // Used when loading from flash to rebuild the text pool
+-    static uint16_t rebuildTextFromFlash(const char *src, size_t len);
+-
+   private:
+     std::deque<StoredMessage> liveMessages; // Single in-RAM message buffer (also used for persistence)
+     std::string filename;                   // Flash filename for persistence
+diff --git a/src/PowerFSM.cpp b/src/PowerFSM.cpp
+index b11f37cf0a55b773af3d4911a00138d57bbe4aab..6266a308d86fa848db9d6eacd95645f0e8205525 100644
+--- a/src/PowerFSM.cpp
++++ b/src/PowerFSM.cpp
+@@ -16,6 +16,9 @@
+ #include "graphics/Screen.h"
+ #include "main.h"
+ #include "modules/StatusLEDModule.h"
++#ifdef PAGER_FAMILY_UI
++#include "modules/ExternalNotificationModule.h"
++#endif
+ #include "sleep.h"
+ #include "target_specific.h"
+
+@@ -81,6 +84,10 @@ static void shutdownEnter()
+ #include "error.h"
+
+ static uint32_t secsSlept;
++#ifdef PAGER_FAMILY_UI
++// A reminder can split a normal LED/sleep interval. Resume its remainder after servicing the alert.
++static uint32_t sleepSliceRemainingMs;
++#endif
+
+ static void lsEnter()
+ {
+@@ -88,6 +95,9 @@ static void lsEnter()
+     if (screen)
+         screen->setOn(false);
+     secsSlept = 0; // How long have we been sleeping this time
++#ifdef PAGER_FAMILY_UI
++    sleepSliceRemainingMs = SLEEP_TIME * 1000u;
++#endif
+
+     // LOG_INFO("lsEnter end");
+ }
+@@ -100,24 +110,49 @@ static void lsIdle()
+
+     // Do we have more sleeping to do?
+     if (secsSlept < config.power.ls_secs) {
++        uint32_t sleepMs = SLEEP_TIME * 1000u;
++        const uint32_t *deadline = nullptr;
++#ifdef PAGER_FAMILY_UI
++        sleepMs = sleepSliceRemainingMs;
++        uint32_t alertDeadline;
++        if (externalNotificationModule) {
++            const uint32_t now = millis();
++            const uint32_t budget = externalNotificationModule->familyAlertSleepBudgetMs(now);
++            if (!budget)
++                return; // Run the due notification or finish supplying samples with the display still off.
++            if (budget <= sleepMs) {
++                sleepMs = budget;
++                alertDeadline = now + budget;
++                deadline = &alertDeadline;
++            }
++        }
++#endif
+         // If some other service would stall sleep, don't let sleep happen yet
+         if (doPreflightSleep()) {
+             // Briefly come out of sleep long enough to blink the led once every few seconds
+-            uint32_t sleepTime = SLEEP_TIME;
+-
+             powerMon->setState(meshtastic_PowerMon_State_CPU_LightSleep);
+             statusLEDModule->setPowerLED(false);
+-            esp_sleep_source_t wakeCause2 = doLightSleep(sleepTime * 1000LL);
++            esp_sleep_source_t wakeCause2 = doLightSleep(sleepMs, deadline);
+             powerMon->clearState(meshtastic_PowerMon_State_CPU_LightSleep);
+
+             switch (wakeCause2) {
+             case ESP_SLEEP_WAKEUP_TIMER:
++#ifdef PAGER_FAMILY_UI
++                sleepSliceRemainingMs -= sleepMs;
++                if (!sleepSliceRemainingMs) {
++                    sleepSliceRemainingMs = SLEEP_TIME * 1000u;
++                    secsSlept += SLEEP_TIME;
++                }
++                if (deadline)
++                    break; // Return to the scheduler without entering another sleep or enabling Bluetooth.
++#else
++                secsSlept += SLEEP_TIME;
++#endif
+                 // Normal case: timer expired, we should just go back to sleep ASAP
+
+                 statusLEDModule->setPowerLED(true);
+                 wakeCause2 = doLightSleep(100); // leave led on for 1ms
+
+-                secsSlept += sleepTime;
+                 // LOG_INFO("Sleep, flash led!");
+                 break;
+
+diff --git a/src/graphics/PagerPanelRows.h b/src/graphics/PagerPanelRows.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6236bd6a59b4ea6585f0d9981aa0afdd9ced57e
+--- /dev/null
++++ b/src/graphics/PagerPanelRows.h
+@@ -0,0 +1,38 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++
++namespace graphics::PagerPanelRows
++{
++// Supply panel-order words for one row. For DMA, fill the supplied slot.
++// For a register write or allocation fallback, return a synchronous source.
++template <typename Panel, typename GetRow>
++void writeWindow(Panel &panel, int x, int y, int w, int h, GetRow getRow)
++{
++    constexpr int slotWords = 480;
++    const int rowsPerSlot = slotWords / w;
++    const int end = y + h;
++    panel.startWrite();
++    panel.setAddrWindow(x, y, w, h);
++    while (y < end) {
++        const int rows = std::min(rowsPerSlot, end - y);
++        if (rows * w <= 32)
++            break;
++        auto *slot = reinterpret_cast<uint16_t *>(panel.getPanel()->getBus()->getDMABuffer(slotWords * sizeof(uint16_t)));
++        if (!slot) {
++            // Even a failed request rotates the bus slots. Finish the in-flight
++            // transfer before a synchronous write can reallocate its storage.
++            panel.waitDMA();
++            break;
++        }
++        for (int i = 0; i < rows; ++i)
++            getRow(y + i, slot + i * w);
++        panel.writePixelsDMA(slot, rows * w, false);
++        y += rows;
++    }
++    for (; y < end; ++y)
++        panel.writePixels(getRow(y, nullptr), w, false);
++    panel.endWrite();
++}
++} // namespace graphics::PagerPanelRows
+diff --git a/src/sleep.cpp b/src/sleep.cpp
+index 64bd0c48033a4dd1a499cf51259ed6d779ad1186..c391e3c3fcca2c4ad16de3fcb616c330ac96f7ce 100644
+--- a/src/sleep.cpp
++++ b/src/sleep.cpp
+@@ -15,6 +15,9 @@
+ #include "main.h"
+ #include "modules/StatusLEDModule.h"
+ #include "sleep.h"
++#if defined(T_LORA_PAGER) && defined(KB_INT)
++#include "input/cardKbI2cImpl.h"
++#endif
+ #include "target_specific.h"
+
+ #ifdef ARCH_ESP32
+@@ -375,7 +378,7 @@ void doDeepSleep(uint32_t msecToWake, bool skipPreflight = false, bool skipSaveN
+  *
+  * Returns (after restoring hw state) when the user presses a button or we get a LoRa interrupt
+  */
+-esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more reasonable default
++esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec, const uint32_t *deadlineMs)
+ {
+     // LOG_DEBUG("Enter light sleep");
+
+@@ -385,7 +388,19 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
+     return ESP_SLEEP_WAKEUP_TIMER;
+ #endif
+
++#if defined(T_LORA_PAGER) && defined(KB_INT)
++    const auto keyWake = cardKbI2cImpl ? cardKbI2cImpl->preparePagerKeyWake() : PagerKeyWake::Unavailable;
++    if (keyWake == PagerKeyWake::Pending) {
++        // Let the normal input worker process real FIFO records before blocking the main loop.
++        runASAP = true;
++        return ESP_SLEEP_WAKEUP_UNDEFINED;
++    }
++#endif
+     waitEnterSleep(false);
++#if defined(T_LORA_PAGER) && defined(KB_INT)
++    if (cardKbI2cImpl)
++        cardKbI2cImpl->suspendPagerKeyInterrupt(); // GPIO6 switches from falling-edge ISR to level-low wake.
++#endif
+     notifyLightSleep.notifyObservers(NULL); // Button interrupts are detached here
+
+     uint64_t sleepUsec = sleepMsec * 1000LL;
+@@ -422,7 +437,10 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
+     // The enableLoraInterrupt() method is using ext0_wakeup, so we are forced to use GPIO wakeup
+     gpio_wakeup_enable((gpio_num_t)ROTARY_PRESS, GPIO_INTR_LOW_LEVEL);
+ #endif
+-#ifdef KB_INT
++#if defined(T_LORA_PAGER) && defined(KB_INT)
++    if (keyWake == PagerKeyWake::Armed)
++        gpio_wakeup_enable((gpio_num_t)KB_INT, GPIO_INTR_LOW_LEVEL);
++#elif defined(KB_INT)
+     gpio_wakeup_enable((gpio_num_t)KB_INT, GPIO_INTR_LOW_LEVEL);
+ #endif
+ #ifdef BUTTON_PIN
+@@ -452,13 +470,18 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
+         LOG_ERROR("esp_sleep_enable_gpio_wakeup result %d", res);
+     }
+     assert(res == ESP_OK);
++    console->flush();
++    if (deadlineMs) {
++        // Preflight, console flushing and sleep observers may consume part of a short deadline.
++        const int32_t remaining = static_cast<int32_t>(*deadlineMs - millis());
++        sleepUsec = static_cast<uint64_t>(remaining > 0 ? remaining : 1) * 1000;
++    }
+     res = esp_sleep_enable_timer_wakeup(sleepUsec);
+     if (res != ESP_OK) {
+         LOG_ERROR("esp_sleep_enable_timer_wakeup result %d", res);
+     }
+     assert(res == ESP_OK);
+
+-    console->flush();
+     res = esp_light_sleep_start();
+     if (res != ESP_OK) {
+         LOG_ERROR("esp_light_sleep_start result %d", res);
+@@ -495,6 +518,14 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
+ #endif
+
+     esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
++#if defined(T_LORA_PAGER) && defined(KB_INT)
++    if (keyWake == PagerKeyWake::Armed && digitalRead(KB_INT) == LOW) {
++        cardKbI2cImpl->setIntervalFromNow(0);
++        runASAP = true;
++    }
++    if (cardKbI2cImpl)
++        cardKbI2cImpl->resumePagerKeyInterrupt(keyWake);
++#endif
+     notifyLightSleepEnd.notifyObservers(cause); // Button interrupts are reattached here
+
+     if (cause == ESP_SLEEP_WAKEUP_GPIO) {
+diff --git a/src/sleep.h b/src/sleep.h
+index f780fb3c06f2c3cc8d84475c05fa5be9b4867970..a80df912b573809b68c59c3eef90dd500dfb90d2 100644
+--- a/src/sleep.h
++++ b/src/sleep.h
+@@ -8,7 +8,7 @@ void doDeepSleep(uint32_t msecToWake, bool skipPreflight, bool skipSaveNodeDb),
+
+ #ifdef ARCH_ESP32
+ #include "esp_sleep.h"
+-esp_sleep_wakeup_cause_t doLightSleep(uint64_t msecToWake);
++esp_sleep_wakeup_cause_t doLightSleep(uint64_t msecToWake, const uint32_t *deadlineMs = nullptr);
+
+ extern esp_sleep_source_t wakeCause;
+ #endif
+@@ -52,4 +52,4 @@ void enableModemSleep();
+ #ifdef ARCH_ESP32
+ void enableLoraInterrupt();
+ bool shouldLoraWake(uint32_t msecToWake);
+-#endif
+\ No newline at end of file
++#endif

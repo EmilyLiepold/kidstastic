@@ -13,6 +13,17 @@ python scripts/package.py verify-images tlora-pager upstream/.pio/build/tlora-pa
 
 The sanitizer suite exercises both keyboard modes, the stock display, ringing tones and node ordering. For a before/after display comparison, save the native frames with `PAGER_PREVIEW_DIR` when running the suite, then pass the two firmware checkouts and `stock-overlay.ppm` to `bash tests/pager-mono/bench.sh`. To time the node database on the same host, run `bash tests/node-db/run.sh BASELINE --bench-reference` and `bash tests/node-db/run.sh CANDIDATE --bench`.
 
+The local nightly candidate also exercises the keyboard’s cold-start interrupt and held-wheel wake, message-history slot ownership, display DMA, sound backpressure and the two-minute Family reminder during ESP32 light sleep. The host harness runs production code with simulated keypad, RTC, display bus and audio descriptors. Use a physical Pager to measure latency, audible clicks and battery current.
+
+To replay every pixel from the Family UI workload through the panel presenter, capture a trace in a directory with 600 MB free. The two checkouts below use the same pinned Meshtastic source. Apply the fork’s `12e3eb7` overlay to the reference and the current patch to the candidate.
+
+```sh
+PAGER_PANEL_TRACE="$PWD/panel.raw" SANITIZE=1 bash tests/run.sh /path/to/candidate
+bash tests/pager-panel/run.sh /path/to/reference --reference --trace < panel.raw
+bash tests/pager-panel/run.sh /path/to/candidate --trace < panel.raw
+bash tests/pager-panel/st7796.sh /path/to/candidate --trace < panel.raw
+```
+
 ## Kidstastic setup
 
 A two-way neighborhood pager for families. This independent Meshtastic firmware overlay gives the **LilyGO T-LoRa Pager** one simple chat called **Family**. An adult can use a regular Meshtastic app paired to a second radio. They don't need another Pager.

@@ -20,6 +20,10 @@ class String : public std::string
 };
 
 uint32_t millis();
+#define IRAM_ATTR
+constexpr int pdFALSE = 0;
+void attachInterruptArg(uint8_t pin, void (*handler)(void *), void *argument, int mode);
+void detachInterrupt(uint8_t pin);
 int digitalRead(uint8_t pin);
 void ledcWrite(uint8_t, uint32_t brightness);
 inline void delay(uint32_t) {}

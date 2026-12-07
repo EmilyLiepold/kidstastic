@@ -41,27 +41,23 @@ uint32_t fixAgeMs = 1750;
 bool tracking = false;
 void (*duringFix)() = nullptr;
 
-FamilyGpsAvailability getFamilyGpsAvailability(uint32_t *ageMs)
-{
-    if (ageMs)
-        *ageMs = gpsEnabled && (haveFix || staleFix) ? fixAgeMs : UINT32_MAX;
-    if (!gpsEnabled)
-        return FamilyGpsAvailability::Disabled;
-    return haveFix ? FamilyGpsAvailability::Ready : FamilyGpsAvailability::Searching;
-}
-
-bool getFamilyGpsFix(int32_t &latitude, int32_t &longitude, uint32_t &utc, bool *stale)
+FamilyGpsSnapshot getFamilyGpsSnapshot()
 {
     if (duringFix)
         duringFix();
-    if (stale)
-        *stale = staleFix;
-    if (!haveFix || !gpsEnabled)
-        return false;
-    latitude = gpsFix.latitudeI;
-    longitude = gpsFix.longitudeI;
-    utc = gpsFix.sampleUtc;
-    return true;
+    FamilyGpsSnapshot sample;
+    sample.nowUtc = gpsUtc;
+    if (!gpsEnabled)
+        return sample;
+    sample.ageMs = haveFix || staleFix ? fixAgeMs : UINT32_MAX;
+    sample.availability = haveFix ? FamilyGpsAvailability::Ready : FamilyGpsAvailability::Searching;
+    sample.stale = staleFix;
+    if (haveFix) {
+        sample.latitudeI = gpsFix.latitudeI;
+        sample.longitudeI = gpsFix.longitudeI;
+        sample.sampleUtc = gpsFix.sampleUtc;
+    }
+    return sample;
 }
 
 uint32_t getFamilyGpsTime() { return gpsUtc; }
@@ -211,7 +207,7 @@ meshtastic_MeshPacket checkSend(const CryptoKey &key)
     uint64_t scope = location::shareScope(FAMILY);
     uint32_t age = 0;
     assert(scope && location::preview(FAMILY, &age) == ShareStatus::Ready && age == fixAgeMs);
-    assert(location::receiveStatus() == location::ReceiveStatus::Waiting);
+    assert(location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::Waiting);
     assert(location::preview(OTHER, &age) == ShareStatus::Blocked && age == UINT32_MAX);
     gpsEnabled = false;
     assert(location::preview(FAMILY, &age) == ShareStatus::GpsDisabled && age == UINT32_MAX);
@@ -433,14 +429,14 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     other.via_mqtt = true;
     location::receive(other);
     gpsUtc = 0;
-    assert(!location::receiveTimeReady());
+    assert(!location::listWindow(nullptr, 0, 0).timeReady);
     location::receive(packet);
     assert(memberCount() == 0);
     const auto pending = location::listWindow(nullptr, 0, 10);
     assert(pending.total == 0 && pending.offset == 0 && pending.count == 0 && !pending.ownFresh);
-    assert(location::receiveStatus() == location::ReceiveStatus::TimeRequired);
+    assert(location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::TimeRequired);
     gpsUtc = UTC;
-    assert(location::receiveTimeReady());
+    assert(location::listWindow(nullptr, 0, 0).timeReady);
     assert(memberCount() == 1); // The already-received report is usable once trusted UTC returns.
     resetChannels(privateFixture(90));
     resetChannels(key);
@@ -461,11 +457,11 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     phone.timestamp = UTC - 3601;
     encodePhone();
     location::receive(packet);
-    assert(memberCount() == 0 && location::receiveStatus() == location::ReceiveStatus::TimestampRejected);
+    assert(memberCount() == 0 && location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::TimestampRejected);
     phone.has_latitude_i = false;
     encodePhone();
     location::receive(packet);
-    assert(memberCount() == 0 && location::receiveStatus() == location::ReceiveStatus::MissingFix);
+    assert(memberCount() == 0 && location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::MissingFix);
     phone.has_latitude_i = true;
 
     phone.timestamp = 0;
@@ -501,11 +497,14 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     assert(members[0].ageSeconds == UINT32_MAX && members[0].hasDistance && members[0].stale);
 
     const auto lastReportDistance = members[0].distanceMeters;
+    const auto lastUntimedPacket = packet;
     phone.timestamp = UTC - 3;
     phone.latitude_i -= 100000;
     encodePhone();
     location::receive(packet);
     timerUs += 600000000;
+    // A second copy of this report can outlive the router's finite duplicate history.
+    location::receive(lastUntimedPacket);
     assert(location::list(members.data(), members.size(), ownFresh) == 1);
     assert(members[0].ageSeconds == UINT32_MAX && members[0].reportAgeSeconds == 600 && members[0].stale);
     assert(members[0].hasDistance && members[0].distanceMeters == lastReportDistance);
@@ -513,10 +512,20 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     assert(location::list(members.data(), members.size(), ownFresh) == 1 && !ownFresh);
     assert(members[0].reportAgeSeconds == 600 && !members[0].hasDistance);
     haveFix = true;
+    phone.timestamp = UTC;
+    encodePhone();
+    location::receive(packet);
+    location::receive(lastUntimedPacket);
+    assert(location::list(members.data(), members.size(), ownFresh) == 1 && members[0].ageSeconds == 0);
+    auto newUntimedPacket = lastUntimedPacket;
+    newUntimedPacket.id = ++packet.id;
+    location::receive(newUntimedPacket);
+    assert(location::list(members.data(), members.size(), ownFresh) == 1 && members[0].ageSeconds == UINT32_MAX &&
+           members[0].reportAgeSeconds == 0);
     resetChannels(privateFixture(90));
     resetChannels(key);
     assert(memberCount() == 0);
-    assert(location::receiveStatus() == location::ReceiveStatus::Waiting);
+    assert(location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::Waiting);
 }
 
 void checkUnsafeChannels(const meshtastic_MeshPacket &peer, const CryptoKey &key)
@@ -564,7 +573,7 @@ void checkUnsafeChannels(const meshtastic_MeshPacket &peer, const CryptoKey &key
     resetChannels(key);
     channels.slots[FAMILY].settings.uplink_enabled = true;
     blocked();
-    assert(location::receiveStatus() == location::ReceiveStatus::Blocked);
+    assert(location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::Blocked);
     channels.slots[FAMILY].settings.uplink_enabled = false;
     channels.slots[FAMILY].settings.downlink_enabled = true;
     blocked();

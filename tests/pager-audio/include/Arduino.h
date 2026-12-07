@@ -1,12 +1,16 @@
 #pragma once
 #include <cstddef>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #define memcpy_P std::memcpy
 #define strlen_P std::strlen
+#define strncpy_P std::strncpy
 void delay(unsigned long);
+uint32_t millis();
+void yield();
 class Print
 {
   public:

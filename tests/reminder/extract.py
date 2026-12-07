@@ -14,11 +14,17 @@ def definition(name):
     return source[start:end + 2]
 
 
+# Extract the Pager value independently of the host compiler's board defines.
+if "static constexpr int32_t i2sPlaybackPollMs" in source:
+    print(next(line for line in source.splitlines() if line.startswith("static constexpr int32_t i2sPlaybackPollMs")))
+
 for method in (
     "familyReminderContext",
+    "familyAlertSleepBudgetMs",
     "notifyFamilyMessage",
     "familyMessagePainted",
     "familyReminderSettingsChanged",
+    "playFamilyAlert",
     "setMute",
     "runOnce",
     "wantPacket",

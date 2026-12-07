@@ -23,10 +23,14 @@ screen = (firmware / "graphics/Screen.cpp").read_text()
 header = (firmware / "graphics/Screen.h").read_text()
 library = display.read_text()
 
-for signature in ("void OLEDDisplayUi::setTargetFPS(", "int16_t OLEDDisplayUi::update("):
+for signature in ("void OLEDDisplayUi::setTargetFPS(", "int16_t OLEDDisplayUi::update(",
+                  "void OLEDDisplayUi::resetState(", "void OLEDDisplayUi::setFrames("):
     print(method(library, signature))
-for signature in ("void Screen::requestFamilyInputFrame(", "void Screen::updateFamilyInputFrame("):
+for signature in ("void Screen::requestFamilyInputFrame(", "void Screen::updateFamilyInputFrame(",
+                  "int Screen::handleStatusUpdate(", "int Screen::handleUIFrameEvent(", "void Screen::setFrameImmediateDraw("):
     print(method(screen, signature))
+if "bool Screen::isFamilyFrameUncovered()" in screen:
+    print(method(screen, "bool Screen::isFamilyFrameUncovered()"))
 print(method(header, "void runNow()").replace("void runNow()", "void Screen::runNow()", 1))
 
 print("uint32_t Screen::step() {")

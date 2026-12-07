@@ -1,94 +1,14 @@
-#include "graphics/PagerFamilyAlerts.h"
-#include "graphics/PagerFamilyReminder.h"
-#include <cassert>
-#include <iostream>
-
-namespace reminder = graphics::PagerFamilyReminder;
-namespace alerts = graphics::PagerFamilyAlerts;
-
-constexpr int32_t EXT_NOTIFICATION_FAST_THREAD_MS = 25;
-constexpr uint32_t REPEAT_MS = 120000;
-
-uint32_t now = 0;
-uint32_t scope = 17;
-alerts::Mode mode = alerts::Mode::Vibrate;
-
-uint32_t millis() { return now; }
-alerts::Mode alerts::getMode() { return mode; }
-
-struct _meshtastic_MeshPacket {
-    uint32_t from = 100;
-    uint32_t id = 1;
-    int channel = 2;
-    bool text = true;
-};
-using meshtastic_MeshPacket = _meshtastic_MeshPacket;
-
-namespace graphics::PagerFamilyChannel
-{
-uint32_t fingerprint() { return scope; }
-int find() { return scope ? 2 : -1; }
-bool matches(const meshtastic_MeshPacket &packet)
-{
-    return packet.text && find() >= 0 && packet.channel == find() && packet.from != 55 && packet.from != 0;
-}
-}
-
-struct Channels {
-    struct Channel {
-        struct Settings {
-            bool has_module_settings = true;
-            struct ModuleSettings {
-                bool is_muted = false;
-            } module_settings;
-        } settings;
-    } family;
-    const Channel &getByIndex(int index)
-    {
-        assert(index == 2);
-        return family;
-    }
-} channels;
-
 struct Audio {
-    bool isPlaying() const { return false; }
-    void stop() { assert(false); }
+    bool busy = false;
+    unsigned starts = 0, stops = 0;
+    void beginRttl(const char *) { ++starts; }
+    bool isPlaying() const { return busy; }
+    void stop() { ++stops; busy = false; }
 } audio;
 Audio *audioThread = &audio;
+static constexpr char familyRingtone[] = "test";
+#include "fixture.h"
 
-class ExternalNotificationModule
-{
-  public:
-    void notifyFamilyMessage(const meshtastic_MeshPacket &packet, bool visibleBeforeArrival);
-    void familyMessagePainted(uint32_t sender, uint32_t packetId);
-    void familyReminderSettingsChanged();
-    bool wantPacket(const meshtastic_MeshPacket *packet);
-    void setMute(bool mute);
-    int32_t runOnce();
-    bool pending() const { return familyReminder.pending(); }
-
-    unsigned vibrations = 0;
-    unsigned sounds = 0;
-    int32_t scheduled = INT32_MAX;
-
-  private:
-    reminder::Context familyReminderContext() const;
-    void setIntervalFromNow(int32_t delay) { scheduled = delay; }
-    void playFamilyAlert()
-    {
-        assert(mode != alerts::Mode::Off);
-        if (mode == alerts::Mode::Vibrate)
-            ++vibrations;
-        else
-            ++sounds;
-    }
-
-    bool isSilenced = false;
-    bool familySoundPlaying = false;
-    reminder::Episode familyReminder;
-};
-
-#include "reminder-methods.inc"
 
 void resetSettings()
 {
@@ -96,6 +16,8 @@ void resetSettings()
     scope = 17;
     mode = alerts::Mode::Vibrate;
     channels = {};
+    drv = {};
+    audio = {};
 }
 
 void testBurstAndClockWrap()
@@ -106,22 +28,22 @@ void testBurstAndClockWrap()
     now = first;
     assert(!notifications.wantPacket(nullptr));
     notifications.notifyFamilyMessage({100, 1}, false);
-    assert(notifications.vibrations == 1 && notifications.scheduled == 0);
+    assert(drv.starts == 1 && notifications.scheduled == 0);
     assert(notifications.runOnce() == REPEAT_MS);
     now = first + 20000;
     notifications.notifyFamilyMessage({100, 1}, false);
     notifications.notifyFamilyMessage({101, 1}, false);
-    assert(notifications.vibrations == 2 && notifications.runOnce() == REPEAT_MS - 20000);
+    assert(drv.starts == 2 && notifications.runOnce() == REPEAT_MS - 20000);
     notifications.familyMessagePainted(101, 1);
     now = first + REPEAT_MS - 1;
-    assert(notifications.runOnce() == 1 && notifications.vibrations == 2);
+    assert(notifications.runOnce() == 1 && drv.starts == 2);
     now = first + REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && notifications.vibrations == 3);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 3);
     now += 1000;
     notifications.notifyFamilyMessage({100, 2}, false);
-    assert(notifications.vibrations == 4 && !notifications.pending());
+    assert(drv.starts == 4 && !notifications.pending());
     now += REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && notifications.vibrations == 4);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 4);
 }
 
 void testReadingAndLocalInput()
@@ -135,7 +57,7 @@ void testReadingAndLocalInput()
     notifications.familyMessagePainted(100, 2);
     assert(!notifications.pending() && notifications.scheduled == INT32_MAX);
     now = REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && notifications.vibrations == 2);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 2);
 
     notifications.notifyFamilyMessage({100, 3}, false);
     notifications.notifyFamilyMessage({100, 4}, true);
@@ -143,12 +65,12 @@ void testReadingAndLocalInput()
     assert(notifications.pending());
     now += 55000;
     reminder::onLocalInput();
-    assert(notifications.runOnce() == INT32_MAX && notifications.vibrations == 4);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 4);
     notifications.notifyFamilyMessage({100, 3}, false);
     assert(!notifications.pending());
     notifications.notifyFamilyMessage({100, 5}, false);
     now += REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && notifications.vibrations == 6);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 6);
 }
 
 void testMuteOffAndRekey()
@@ -162,37 +84,37 @@ void testMuteOffAndRekey()
     notifications.setMute(false);
     notifications.notifyFamilyMessage({100, 2}, false);
     now = REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && notifications.vibrations == 1);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 1);
 
     notifications.notifyFamilyMessage({100, 3}, false);
     channels.family.settings.module_settings.is_muted = true;
     notifications.familyReminderSettingsChanged();
     channels.family.settings.module_settings.is_muted = false;
     now += REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && notifications.vibrations == 2);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 2);
 
     notifications.notifyFamilyMessage({100, 4}, false);
     mode = alerts::Mode::Off;
     notifications.familyReminderSettingsChanged();
     mode = alerts::Mode::Sound;
     now += REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && notifications.sounds == 0);
+    assert(notifications.runOnce() == INT32_MAX && audio.starts == 0);
     notifications.notifyFamilyMessage({100, 5}, false);
     mode = alerts::Mode::Vibrate;
     now += REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && notifications.sounds == 1 && notifications.vibrations == 4);
+    assert(notifications.runOnce() == INT32_MAX && audio.starts == 1 && drv.starts == 4);
 
     reminder::onLocalInput();
     notifications.notifyFamilyMessage({100, 6}, false);
     ++scope;
     notifications.familyReminderSettingsChanged();
     now += REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && notifications.vibrations == 5);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 5);
 
     notifications.notifyFamilyMessage({100, 6}, false);
     scope = 0;
     now += REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && notifications.vibrations == 6);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 6);
 }
 
 void testOnlyPrivateText()
@@ -203,21 +125,98 @@ void testOnlyPrivateText()
     notifications.notifyFamilyMessage({100, 2, 2, false}, false);
     notifications.notifyFamilyMessage({55, 3}, false);
     notifications.notifyFamilyMessage({0, 4}, false);
-    assert(notifications.vibrations == 0 && !notifications.pending());
+    assert(drv.starts == 0 && !notifications.pending());
     notifications.notifyFamilyMessage({100, 6}, false);
     ExternalNotificationModule rebooted;
     now += REPEAT_MS;
-    assert(rebooted.runOnce() == INT32_MAX && rebooted.vibrations == 0);
+    assert(rebooted.runOnce() == INT32_MAX && drv.starts == 1);
 
     mode = alerts::Mode::Off;
-    assert(notifications.runOnce() == INT32_MAX && notifications.vibrations == 1);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 1);
 }
+
+void testActiveSoundAndSettings()
+{
+    resetSettings();
+    mode = alerts::Mode::Sound;
+    audio.busy = true;
+    ExternalNotificationModule notifications;
+    for (int packet = 1; packet <= 20; ++packet) {
+        notifications.notifyFamilyMessage({100, static_cast<unsigned>(packet)}, false);
+        notifications.notifyFamilyMessage({100, static_cast<unsigned>(packet)}, false);
+        assert(notifications.runOnce() == i2sPlaybackPollMs);
+        now += 5;
+    }
+    assert(audio.starts == 1 && audio.stops == 0);
+
+    // Even if sound is re-enabled before the next poll, old queued audio stays cancelled.
+    notifications.setMute(true);
+    notifications.setMute(false);
+    assert(notifications.runOnce() == INT32_MAX && audio.stops == 1 && !notifications.pending());
+    notifications.notifyFamilyMessage({100, 21}, false);
+    assert(audio.starts == 2);
+    audio.busy = true;
+    ++scope;
+    notifications.familyReminderSettingsChanged();
+    // An authorized arrival on the new key can start before the scheduled cleanup runs.
+    notifications.notifyFamilyMessage({100, 21}, false);
+    assert(audio.stops == 2 && audio.starts == 3 && notifications.pending());
+    audio.busy = true;
+    ++scope;
+    assert(notifications.runOnce() == INT32_MAX && audio.stops == 3);
+
+    audio.busy = true;
+    notifications.notifyFamilyMessage({100, 22}, false);
+    mode = alerts::Mode::Vibrate;
+    notifications.familyReminderSettingsChanged();
+    mode = alerts::Mode::Sound;
+    assert(notifications.runOnce() == REPEAT_MS && audio.stops == 4);
+    now += REPEAT_MS;
+    mode = alerts::Mode::Vibrate;
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 1);
+}
+
+void testDeadlineCollision()
+{
+    for (const bool timerFirst : {false, true}) {
+        resetSettings();
+        ExternalNotificationModule notifications;
+        now = UINT32_MAX - 65000;
+        notifications.notifyFamilyMessage({100, 1}, false);
+        now += REPEAT_MS;
+        if (timerFirst)
+            assert(notifications.runOnce() == INT32_MAX);
+        notifications.notifyFamilyMessage({101, 2}, false);
+        assert(notifications.runOnce() == INT32_MAX && !notifications.pending());
+        assert(drv.starts == 2); // initial, then one vibration at the shared deadline
+        ++now;
+        notifications.notifyFamilyMessage({101, 3}, false);
+        assert(drv.starts == 3); // a later arrival still signals immediately
+    }
+    resetSettings();
+    ExternalNotificationModule notifications;
+    notifications.notifyFamilyMessage({100, 1}, false);
+    now += REPEAT_MS - 1;
+    mode = alerts::Mode::Sound;
+    audio.busy = true;
+    notifications.notifyFamilyMessage({100, 2}, false);
+    assert(notifications.runOnce() == 1);
+    ++now;
+    assert(notifications.runOnce() == i2sPlaybackPollMs && audio.starts == 1 && !notifications.pending());
+    mode = alerts::Mode::Off;
+    assert(notifications.runOnce() == INT32_MAX && audio.stops == 1);
+}
+
+#include "sleep-check.h"
 
 int main()
 {
+    testSleepingPager();
     testBurstAndClockWrap();
     testReadingAndLocalInput();
     testMuteOffAndRekey();
     testOnlyPrivateText();
+    testActiveSoundAndSettings();
+    testDeadlineCollision();
     std::cout << "Family unread reminder scheduler, local cancellation, mute, and private ingress checks passed\n";
 }

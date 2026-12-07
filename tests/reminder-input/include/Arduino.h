@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
 
 inline constexpr int INPUT = 0;
 inline constexpr int INPUT_PULLUP = 2;
