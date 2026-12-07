@@ -14231,7 +14231,7 @@ index 0000000000000000000000000000000000000000..2657e1ac3d1b598ff9e954453e1e1763
 +#endif
 diff --git a/src/graphics/PagerFamilyBrightness.h b/src/graphics/PagerFamilyBrightness.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..9aa64917daa499bf56d298b885efb3ec8bc1fc4d
+index 0000000000000000000000000000000000000000..63c31eca256773f77f00dd01d3f0fd0e87a799a2
 --- /dev/null
 +++ b/src/graphics/PagerFamilyBrightness.h
 @@ -0,0 +1,81 @@
@@ -14255,8 +14255,8 @@ index 0000000000000000000000000000000000000000..9aa64917daa499bf56d298b885efb3ec
 +
 +// Keep the stored mode codes stable so an app-only update preserves the selected profile.
 +constexpr uint8_t savedLevel(Mode mode) { return mode == Mode::Low ? 64 : mode == Mode::Outdoor ? 254 : 172; }
-+// AW9364 current steps 2, 4 and 8: nominal 2.5, 5 and 10 mA per LED channel.
-+constexpr uint8_t level(Mode mode) { return mode == Mode::Low ? 32 : mode == Mode::Outdoor ? 128 : 64; }
++// AW9364 current steps 1, 3 and 5: nominal 1.25, 3.75 and 6.25 mA per LED channel.
++constexpr uint8_t level(Mode mode) { return mode == Mode::Low ? 16 : mode == Mode::Outdoor ? 80 : 48; }
 +constexpr Mode fromSavedLevel(uint8_t value)
 +{
 +    return value != 0 && value <= 64 ? Mode::Low : value >= 240 ? Mode::Outdoor : Mode::Normal;
@@ -14318,7 +14318,7 @@ index 0000000000000000000000000000000000000000..9aa64917daa499bf56d298b885efb3ec
 +#endif
 diff --git a/src/graphics/PagerBacklight.h b/src/graphics/PagerBacklight.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..2b7a43587ebbb81c3b5e434fee702f8aa55fc054
+index 0000000000000000000000000000000000000000..5d710f94ee2887e4b358188824372cdb2601d2c0
 --- /dev/null
 +++ b/src/graphics/PagerBacklight.h
 @@ -0,0 +1,68 @@
@@ -14385,7 +14385,7 @@ index 0000000000000000000000000000000000000000..2b7a43587ebbb81c3b5e434fee702f8a
 +    }
 +
 +    bool awake = false;
-+    uint8_t selected = 64; // Match the existing Normal mode before Screen setup.
++    uint8_t selected = 48; // Match the existing Normal mode before Screen setup.
 +    uint8_t applied = 0;
 +};
 +
@@ -14702,3 +14702,21 @@ index 0000000000000000000000000000000000000000..d34f939e52ce9964a2a0beaf9ed321dd
 +} // namespace graphics::PagerFamilyHistoryStore
 +
 +#endif
+diff --git a/variants/esp32s3/tlora-pager/variant.cpp b/variants/esp32s3/tlora-pager/variant.cpp
+index 7b0cbdfece2677784455e978851f102bd12da776..f9978f2b97e64d8d64e405a5dd979ae0f941a239 100644
+--- a/variants/esp32s3/tlora-pager/variant.cpp
++++ b/variants/esp32s3/tlora-pager/variant.cpp
+@@ -21,6 +21,13 @@ void earlyInitVariant()
+     io.digitalWrite(EXPANDS_LORA_EN, HIGH);
+     io.pinMode(EXPANDS_GPS_EN, OUTPUT);
+     io.digitalWrite(EXPANDS_GPS_EN, HIGH);
++    // Undriven, GPS_RST floats and holds the GNSS module in reset.
++    // Backport Meshtastic #11929; the pinned base predates this board fix.
++    io.pinMode(EXPANDS_GPS_RST, OUTPUT);
++    io.digitalWrite(EXPANDS_GPS_RST, LOW);
++    delay(10);
++    io.digitalWrite(EXPANDS_GPS_RST, HIGH);
++    delay(150);
+     io.pinMode(EXPANDS_KB_EN, OUTPUT);
+     io.digitalWrite(EXPANDS_KB_EN, HIGH);
+     io.pinMode(EXPANDS_SD_EN, OUTPUT);

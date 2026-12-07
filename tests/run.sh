@@ -95,6 +95,7 @@ nanopb_code=("$dependencies/Nanopb"/pb_{common,decode,encode}.c)
 ./location
 
 bash "$tests/position-isolation/run.sh" "$firmware"
+python3 "$tests/pager-gps-reset/check.py" "$firmware"
 "$cxx" "${flags[@]}" -I "$tests/alerts/include" "${proto_flags[@]}" \
     "$source/graphics/PagerFamilyAlerts.cpp" "$tests/alerts/check.cpp" -o alerts
 ./alerts
