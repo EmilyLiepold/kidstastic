@@ -3,6 +3,7 @@
 #include "sleep.h"
 #ifdef PAGER_FAMILY_UI
 #include "graphics/PagerFamilyReminder.h"
+#include "input/PagerSelectPress.h"
 #endif
 
 #include <array>
@@ -62,6 +63,14 @@ void sample(RotaryEncoderImpl &wheel, uint32_t at)
     wheel.pollOnce();
 }
 
+void buttonEdge(int level, uint32_t at)
+{
+    timeMs = at;
+    digitalWrite(wheelPress, level);
+    assert(interruptHandlers[wheelPress]);
+    interruptHandlers[wheelPress]();
+}
+
 void turn(RotaryEncoderImpl &wheel, const std::array<unsigned, 4> &states, uint32_t start, input_broker_event expected)
 {
     const auto before = signals;
@@ -86,17 +95,27 @@ int main()
     sample(wheel, 0);
     assert(signals == 0 && eventQueue.empty());
 
-    digitalWrite(wheelPress, 0);
+    buttonEdge(0, 995);
+#ifdef PAGER_FAMILY_UI
+    const auto pressedBeforePaint = PagerSelectPress::latest();
+    assert(pressedBeforePaint != 0 && eventQueue.empty());
+#endif
     sample(wheel, 1000);
     assert(signals == localSignal && eventQueue.size() == 1);
     assert(eventQueue.back().inputEvent == INPUT_BROKER_SELECT && signalsAtQueue == signals);
+#ifdef PAGER_FAMILY_UI
+    assert(eventQueue.back().physicalPressId == pressedBeforePaint);
+#endif
 
-    digitalWrite(wheelPress, 1);
+    buttonEdge(1, 1003);
     sample(wheel, 1003);
-    digitalWrite(wheelPress, 0);
+    buttonEdge(0, 1006);
     sample(wheel, 1006);
     sample(wheel, 1300);
     assert(signals == localSignal);
+#ifdef PAGER_FAMILY_UI
+    assert(eventQueue.size() == 1);
+#endif
 
     notifyLightSleep.notifyObservers(nullptr);
     assert(!interruptHandlers[wheelPress]);
@@ -105,12 +124,15 @@ int main()
     sample(wheel, 1330);
     assert(signals == localSignal);
 
-    digitalWrite(wheelPress, 1);
+    buttonEdge(1, 1380);
     sample(wheel, 1380);
-    digitalWrite(wheelPress, 0);
+    buttonEdge(0, 1550);
     sample(wheel, 1550);
     assert(signals == 2 * localSignal);
-    digitalWrite(wheelPress, 1);
+#ifdef PAGER_FAMILY_UI
+    assert(eventQueue.size() == 2 && PagerSelectPress::isAfter(eventQueue.back().physicalPressId, pressedBeforePaint));
+#endif
+    buttonEdge(1, 1590);
     sample(wheel, 1590);
 
     turn(wheel, {1, 0, 2, 3}, 1700, INPUT_BROKER_USER_PRESS);
@@ -120,12 +142,12 @@ int main()
     broker.queueInputEvent(&external);
     assert(injected == 1 && signals == 4 * localSignal);
 
-    digitalWrite(wheelPress, 0);
+    buttonEdge(0, UINT32_MAX - 30);
     sample(wheel, UINT32_MAX - 30);
     assert(signals == 5 * localSignal);
-    digitalWrite(wheelPress, 1);
+    buttonEdge(1, UINT32_MAX - 10);
     sample(wheel, UINT32_MAX - 10);
-    digitalWrite(wheelPress, 0);
+    buttonEdge(0, 10);
     sample(wheel, 10);
     assert(signals == 5 * localSignal);
 

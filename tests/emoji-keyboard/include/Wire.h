@@ -10,13 +10,18 @@ class TwoWire
     void beginTransmission(uint8_t) {}
     void write(uint8_t address) { reg = address; }
     void write(const uint8_t *, std::size_t) {}
-    void endTransmission() {}
+    uint8_t endTransmission() { return 0; }
 
     void requestFrom(uint8_t, int)
     {
         ready = true;
         value = 0;
         if (reg == 0x03) {
+            if (failCountRead) {
+                ready = false;
+                failCountRead = false;
+                return;
+            }
             value = static_cast<uint8_t>(fifo.size());
         } else if (reg == 0x04 && !fifo.empty()) {
             if (failEventRead) {
@@ -37,6 +42,7 @@ class TwoWire
     }
 
     std::deque<uint8_t> fifo;
+    bool failCountRead = false;
     bool failEventRead = false;
 
   private:

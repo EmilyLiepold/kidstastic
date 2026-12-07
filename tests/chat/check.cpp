@@ -6,8 +6,10 @@
 #include "graphics/PagerFamilyReminder.h"
 #include "graphics/PagerFamilyUI.h"
 #include "graphics/TFTDisplay.h"
+#include "input/PagerSelectPress.h"
 #ifndef CONTROLLER_ONLY
 #include "graphics/EmoteRenderer.h"
+#include "graphics/PagerFamilyEmojiArt.h"
 #endif
 #include "mesh/Channels.h"
 
@@ -19,6 +21,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <string_view>
 #include <utility>
 
 using namespace graphics::PagerFamilyChatView;
@@ -195,11 +198,13 @@ int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
 
 TFTDisplay display;
 
-void draw()
+void draw(bool presented = true)
 {
     display.usesFamilyFrame = false;
     display.operations.clear();
     ui::drawFrame(&display, nullptr, 0, 0);
+    if (presented)
+        ui::onFramePresented();
 #ifndef CONTROLLER_ONLY
     assert(display.usesFamilyFrame == !fakeScreen.overlayShowing);
 #endif
@@ -211,9 +216,9 @@ void draw(Page page)
     assert(snapshot.page == page);
 }
 
-void input(input_broker_event event, unsigned char key = 0)
+void input(input_broker_event event, unsigned char key = 0, uint32_t physicalPressId = 0)
 {
-    assert(ui::handleInputEvent({"TLoRaPager", event, key, 0, 0}));
+    assert(ui::handleInputEvent({"TLoRaPager", event, key, 0, 0, physicalPressId}));
 }
 
 void type(const std::string &text)
@@ -236,7 +241,7 @@ void previous(int steps = 1)
 
 void select()
 {
-    input(INPUT_BROKER_SELECT);
+    input(INPUT_BROKER_SELECT, 0, PagerSelectPress::issue());
 }
 
 meshtastic_MeshPacket packet(const std::string &message)
@@ -587,7 +592,7 @@ void checkTypingAndReconfiguration()
     input(INPUT_BROKER_BACK);
     select();
     draw(Page::Confirm);
-    assert(snapshot.draft == "Typing test" && snapshot.selected == 0);
+    assert(snapshot.draft == "Typing test" && snapshot.selected == 1);
     next();
     fakeCanned.failSend = true;
     select();
@@ -775,7 +780,7 @@ void checkControlCues()
 #endif
     select();
     draw(Page::Confirm);
-    assert(snapshot.selected == 0 && fakeCanned.sent.size() == sent);
+    assert(snapshot.selected == 1 && fakeCanned.sent.size() == sent);
 #ifndef CONTROLLER_ONLY
     assertFooterHasNoInstructions();
     assert(footerPixels(12, 32) == turn);
@@ -976,36 +981,78 @@ void checkReviewCannotBeSkipped()
     freshChat();
     const auto sends = fakeCanned.sent.size();
     type("Never send unseen");
-    select();
-    next();
-    select();
-    draw(Page::Confirm);
-    assert(snapshot.selected == 0 && fakeCanned.sent.size() == sends);
-    select();
-    draw(Page::Compose);
+    const auto enterOpening = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, enterOpening);
+    const auto wheelBeforePaint = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, wheelBeforePaint);
+    draw(false);
+    assert(snapshot.page == Page::Confirm && snapshot.selected == 1 && fakeCanned.sent.size() == sends);
+    const auto beforeTransfer = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, beforeTransfer);
+    uint32_t enterDrainedAtTransfer = 0;
+    static uint32_t *captured = nullptr;
+    captured = &enterDrainedAtTransfer;
+    ui::onFramePresented([] {
+        *captured = PagerSelectPress::issue();
+        return true;
+    });
+    captured = nullptr;
+    for (const auto press : {enterOpening, wheelBeforePaint, beforeTransfer, enterDrainedAtTransfer, uint32_t{0}})
+        input(INPUT_BROKER_SELECT, 0, press);
     assert(fakeCanned.sent.size() == sends);
-    select();
+
     fakeScreen.overlayShowing = true;
     draw(Page::Confirm);
-    next();
+    const auto pressDuringOverlay = PagerSelectPress::issue();
     select();
     fakeScreen.overlayShowing = false;
+    input(INPUT_BROKER_SELECT, 0, pressDuringOverlay);
+    draw(false);
+    ui::onFramePresented([] { return false; });
+    select();
+    draw(Page::Confirm);
+    input(INPUT_BROKER_SELECT, 0, pressDuringOverlay);
+    assert(fakeCanned.sent.size() == sends);
+
+    previous();
+    select();
     draw(Page::Confirm);
     assert(snapshot.selected == 0 && fakeCanned.sent.size() == sends);
-    select();
-    draw(Page::Compose);
-    assert(fakeCanned.sent.size() == sends);
-    select();
-    draw(Page::Confirm);
     next();
+    const auto beforeSelectionPaint = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, beforeSelectionPaint);
     draw(Page::Confirm);
     assert(snapshot.selected == 1);
+    input(INPUT_BROKER_SELECT, 0, beforeSelectionPaint);
     assert(!ui::handleInputEvent({"UserButton", INPUT_BROKER_SELECT, 0, 0, 0}));
-    draw(Page::Confirm);
-    assert(snapshot.selected == 1 && fakeCanned.sent.size() == sends);
-    input(INPUT_BROKER_CANCEL);
+    input(INPUT_BROKER_BACK);
     draw(Page::Compose);
+    assert(fakeCanned.sent.size() == sends && snapshot.draft == "Never send unseen");
+
+    select();
+    draw(Page::Confirm);
+    previous();
+    draw(Page::Confirm);
+    select();
+    draw(Page::Compose);
+    const auto wheelOpening = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, wheelOpening);
+    draw(Page::Confirm);
+    assert(snapshot.selected == 1);
+    input(INPUT_BROKER_SELECT, 0, wheelOpening);
+    fakeCanned.failSend = true;
+    const auto failedAttempt = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, failedAttempt);
+    draw(Page::Confirm);
+    assert(snapshot.failed && fakeCanned.sent.size() == sends);
+    fakeCanned.failSend = false;
+    input(INPUT_BROKER_SELECT, 0, failedAttempt);
     assert(fakeCanned.sent.size() == sends);
+    const auto secondPress = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, secondPress);
+    draw(Page::Chat);
+    input(INPUT_BROKER_SELECT, 0, secondPress);
+    assert(fakeCanned.sent.size() == sends + 1 && fakeCanned.sent.back() == "Never send unseen");
 }
 
 void checkEdgePayloads()
@@ -1053,7 +1100,7 @@ void checkEdgePayloads()
     assert(snapshot.draft.size() == MAX_TEXT_LENGTH && snapshot.draft.substr(snapshot.draft.size() - end.size()) == end);
     select();
     draw(Page::Confirm);
-    assert(snapshot.selected == 0);
+    assert(snapshot.selected == 1);
 #ifndef CONTROLLER_ONLY
     writePreview("review.ppm");
     assert(textPosition("Begin", FONT_SMALL_LOCAL));
@@ -1490,7 +1537,9 @@ void checkRandomizedInteractions()
         const auto previousSends = fakeCanned.sent.size();
         const auto previousSaves = saveAttempts;
         const auto sizeBefore = snapshot.messages.size();
-        if (action < events.size()) {
+        if (action < events.size() && events[action] == INPUT_BROKER_SELECT) {
+            select();
+        } else if (action < events.size()) {
             input(events[action], ' ' + generator() % 95);
         } else if (action < 10) {
             std::string bytes(1 + generator() % sizeof(PacketData{}.payload.bytes), 'A');
@@ -1676,7 +1725,7 @@ void checkEmojiPicker()
     select();
     holdSpace();
     draw(Page::Confirm);
-    assert(snapshot.selected == 0 && fakeCanned.sent.size() == sends);
+    assert(snapshot.selected == 1 && fakeCanned.sent.size() == sends);
     next();
 #ifndef CONTROLLER_ONLY
     draw(Page::Confirm);
@@ -1731,6 +1780,116 @@ void checkEmojiPicker()
     draw(Page::Compose);
     assert(ui::emojiComposeScope() && ui::emojiComposeScope() != awakeScope);
     ui::resetToHome();
+}
+
+void checkFullColorSurfaces()
+{
+    freshChat();
+    const auto sends = fakeCanned.sent.size();
+    const std::string rain = u8"🌧️";
+    const std::string moon = u8"🌔";
+    const std::string headphones = u8"🎧";
+    const auto findOnPicker = [](std::string_view glyph) {
+        input(INPUT_BROKER_ANYKEY, INPUT_BROKER_MSG_EMOTE_LIST);
+        draw(Page::Emoji);
+        int steps = 0;
+        for (size_t index = 0; index < emoji::pageCount(); ++index) {
+            const auto &page = emoji::pageAt(index);
+            for (size_t item = 0; item < page.count; ++item, ++steps) {
+                if (glyph == page.entries[item].utf8) {
+                    next(steps);
+                    draw(Page::Emoji);
+                    assert(snapshot.emojiPage == index && snapshot.selected == static_cast<int>(item));
+                    return;
+                }
+            }
+        }
+        assert(false);
+    };
+#ifndef CONTROLLER_ONLY
+    const auto assertColorArt = [](std::string_view glyph, int left, int top, int right, int bottom) {
+        namespace art = graphics::PagerFamilyEmojiArt;
+        const auto *sprite = art::find(glyph);
+        assert(sprite);
+        std::set<uint16_t> palette;
+        for (std::size_t y = 0; y < art::SIZE; ++y) {
+            for (std::size_t x = 0; x < art::SIZE; ++x) {
+                const auto sample = art::pixelAt(*sprite, x, y);
+                if (sample.alpha == 255 && sample.rgb565 != paper && sample.rgb565 != barInk &&
+                    sample.rgb565 != focusInk && sample.rgb565 != ink && sample.rgb565 != accentInk)
+                    palette.insert(sample.rgb565);
+            }
+        }
+        std::set<uint16_t> painted;
+        for (int y = top; y < bottom; ++y)
+            for (int x = left; x < right; ++x)
+                if (palette.count(pixelAt(x, y)))
+                    painted.insert(pixelAt(x, y));
+        assert(painted.size() >= 2);
+    };
+    const auto assertPickerArt = [&](std::string_view category) {
+        const auto &page = emoji::pageAt(snapshot.emojiPage);
+        assert(category == page.category);
+        for (size_t i = 0; i < page.count; ++i) {
+            const int left = 12 + static_cast<int>(i) * 57;
+            assertColorArt(page.entries[i].utf8, left + 14, 125, left + 43, 154);
+        }
+    };
+#endif
+
+    type("Forecast ");
+    draw(Page::Compose);
+    findOnPicker(rain);
+#ifndef CONTROLLER_ONLY
+    assertPickerArt("Weather");
+    assert(textPosition("Rain", FONT_MEDIUM_LOCAL, ink));
+    writePreview("full-color-picker.ppm");
+#endif
+    select();
+    draw(Page::Compose);
+    assert(snapshot.draft == "Forecast " + rain);
+    type(" ");
+    findOnPicker(moon);
+#ifndef CONTROLLER_ONLY
+    assertPickerArt("Moons");
+#endif
+    input(INPUT_BROKER_BACK);
+    draw(Page::Compose);
+    assert(snapshot.draft == "Forecast " + rain + " ");
+    findOnPicker(moon);
+    select();
+    draw(Page::Compose);
+    const std::string message = "Forecast " + rain + " " + moon;
+    assert(snapshot.draft == message && fakeCanned.sent.size() == sends);
+#ifndef CONTROLLER_ONLY
+    assertColorArt(rain, 77, 54, 178, 78);
+    assertColorArt(moon, 77, 54, 178, 78);
+#endif
+
+    select();
+    draw(Page::Confirm);
+    assert(snapshot.selected == 1 && fakeCanned.sent.size() == sends && snapshot.draft == message);
+#ifndef CONTROLLER_ONLY
+    assertColorArt(rain, 77, 54, 178, 78);
+    assertColorArt(moon, 77, 54, 178, 78);
+    assert(pixelAt(366, 190) == accentInk && pixelAt(250, 190) == barInk);
+    writePreview("full-color-send.ppm");
+#endif
+    select();
+    draw(Page::Chat);
+    assert(fakeCanned.sent.size() == sends + 1 && fakeCanned.sent.back() == message);
+#ifndef CONTROLLER_ONLY
+    assertColorArt(rain, 165, 53, 270, 84);
+    assertColorArt(moon, 165, 53, 270, 84);
+#endif
+    incoming("Bring headphones " + headphones);
+    draw(Page::Chat);
+    assert(snapshot.messages.back().text == "Bring headphones " + headphones);
+#ifndef CONTROLLER_ONLY
+    const auto received = textPosition("Bring headphones", FONT_MEDIUM_LOCAL, ink);
+    assert(received);
+    assertColorArt(headphones, 190, received->y - 4, 330, received->y + 16);
+#endif
 }
 
 void checkDeskChatColumns()
@@ -1840,6 +1999,7 @@ int main()
     checkLocationControls();
     checkFindFamily();
     checkEmojiPicker();
+    checkFullColorSurfaces();
     checkDeskChatColumns();
     checkReminderVisibility();
     checkRandomizedInteractions();

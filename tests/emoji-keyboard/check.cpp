@@ -3,6 +3,7 @@
 #include "graphics/PagerFamilyUI.h"
 #ifdef PAGER_FAMILY_UI
 #include "graphics/PagerFamilyReminder.h"
+#include "input/PagerSelectPress.h"
 #endif
 #include "input/kbI2cBase.h"
 #include <cassert>
@@ -219,6 +220,29 @@ void checkReminderInput(Events &events)
     assert(localInputSignals == before + 3);
 }
 
+void checkSelectPressIdentity(Events &events)
+{
+    const auto wheelOpenedReview = PagerSelectPress::issue();
+    nowMs = 8800;
+    Wire.fifo.push_back(down(enter));
+    Wire.failCountRead = true;
+    assert(!keyboard.capturePendingPagerKeys() && PagerSelectPress::latest() == wheelOpenedReview);
+    Wire.failEventRead = true;
+    assert(!keyboard.capturePendingPagerKeys() && PagerSelectPress::latest() == wheelOpenedReview);
+    assert(keyboard.capturePendingPagerKeys() && events.received.empty());
+    const auto fence = PagerSelectPress::latest();
+    assert(PagerSelectPress::isAfter(fence, wheelOpenedReview));
+    poll(8830, {down(enter), enter, enter});
+    assert(events.received.size() == 1 && events.received[0].physicalPressId == fence);
+    events.expect(INPUT_BROKER_SELECT, 0);
+
+    poll(8900, {down(enter), enter, down(a), a});
+    assert(events.received.size() == 2 && events.received[0].inputEvent == INPUT_BROKER_SELECT);
+    assert(PagerSelectPress::isAfter(events.received[0].physicalPressId, fence));
+    assert(events.received[1].kbchar == 'a' && events.received[1].physicalPressId == 0);
+    events.received.clear();
+}
+
 void checkTimerWrap(Events &events)
 {
     poll(0x7fffff00, {down(a)});
@@ -244,6 +268,7 @@ int main()
     checkInterruptedFifo(events);
     checkHoldAtPollBoundary(events);
     checkReminderInput(events);
+    checkSelectPressIdentity(events);
     checkTimerWrap(events);
     std::cout << "Pager raw Space hold, compose scope, rollover, FIFO, and keyboard broker replay passed\n";
 #else

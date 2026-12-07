@@ -33,6 +33,7 @@ struct InputEvent {
     unsigned char kbchar;
     uint16_t touchX;
     uint16_t touchY;
+    uint32_t physicalPressId = 0;
 };
 struct Key { size_t size = 0; uint8_t bytes[32] = {}; };
 struct User { Key public_key; bool is_unmessagable=false; char long_name[40]={}; char short_name[5]={}; };

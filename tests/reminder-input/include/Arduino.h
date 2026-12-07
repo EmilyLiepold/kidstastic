@@ -5,6 +5,7 @@
 inline constexpr int INPUT = 0;
 inline constexpr int INPUT_PULLUP = 2;
 inline constexpr int HIGH = 1;
+inline constexpr int LOW = 0;
 inline constexpr int CHANGE = 3;
 
 using QueueHandle_t = void *;
