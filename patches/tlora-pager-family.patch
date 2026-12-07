@@ -1335,10 +1335,10 @@ index 0000000000000000000000000000000000000000..c4efa3fc932dcbb237e7e83028d88872
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5ff2b46e94
+index 0000000000000000000000000000000000000000..c727a20155df7ecd39ecaf40a3f872225a2b5abd
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.cpp
-@@ -0,0 +1,958 @@
+@@ -0,0 +1,1066 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -1365,15 +1365,12 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +
 +constexpr int screenWidth = 480;
 +constexpr int screenHeight = 222;
-+constexpr int margin = 16;
-+constexpr int headerHeight = 28;
-+constexpr int footerTop = 176;
-+constexpr int messageLeft = 132;
-+constexpr int messageRight = screenWidth - margin - 11;
-+constexpr int messageWidth = messageRight - messageLeft;
++constexpr int margin = 12;
++constexpr int headerHeight = 44;
++constexpr int footerTop = 186;
 +constexpr int bodyStep = 19;
 +constexpr int labelStep = 13;
-+constexpr int bodyTop = headerHeight + 5;
++constexpr int bodyTop = headerHeight + 4;
 +constexpr int bodyBottom = footerTop - 4;
 +constexpr char16_t firstEmote = 0x100;
 +
@@ -1382,10 +1379,14 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +    bool mono;
 +};
 +
-+constexpr Ink background{COLOR565(244, 241, 231), true};
-+constexpr Ink foreground{COLOR565(32, 35, 33), false};
-+constexpr Ink secondary{COLOR565(77, 81, 75), false};
-+constexpr Ink line{COLOR565(184, 186, 174), false};
++constexpr Ink background{COLOR565(34, 29, 57), false};
++constexpr Ink bar{COLOR565(48, 41, 75), false};
++constexpr Ink line{COLOR565(98, 93, 121), true};
++constexpr Ink foreground{COLOR565(255, 240, 228), true};
++constexpr Ink secondary{COLOR565(213, 206, 230), true};
++constexpr Ink accent{COLOR565(206, 193, 255), true};
++constexpr Ink focusFill{COLOR565(72, 62, 98), false};
++constexpr Ink peach{COLOR565(255, 199, 160), true};
 +
 +const uint8_t *const medium = FONT_MEDIUM_LOCAL;
 +const uint8_t *const small = FONT_SMALL_LOCAL;
@@ -1765,7 +1766,7 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +{
 +    const int textTop = top + (height - medium[1]) / 2;
 +    if (selected) {
-+        canvas.fill(left, top, width, height, foreground);
++        canvas.fill(left, top, width, height, accent);
 +        constexpr int iconSpace = controlSize + 5;
 +        const int iconLeft = left + (width - iconSpace - textWidth(medium, label)) / 2;
 +        pressArrow(canvas, iconLeft, top + (height - controlSize) / 2, background);
@@ -1775,10 +1776,14 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +    }
 +}
 +
-+void titleBar(Canvas &canvas, std::u16string_view title)
++void titleBar(Canvas &canvas, std::u16string_view title, bool verifiedPrivate = false)
 +{
-+    canvas.fill(margin, headerHeight - 1, screenWidth - 2 * margin, 1, line);
-+    canvas.text(margin, (headerHeight - medium[1]) / 2, title, medium, foreground);
++    const auto *font = FONT_LARGE_LOCAL;
++    canvas.fill(0, 0, screenWidth, headerHeight, bar);
++    canvas.fill(0, headerHeight - 1, screenWidth, 1, line);
++    canvas.text(margin, (headerHeight - font[1]) / 2, title, font, foreground);
++    if (verifiedPrivate)
++        canvas.text(margin + textWidth(font, title) + 14, 15, u"Private", small, secondary);
 +}
 +
 +void paintBattery(Canvas &canvas, int percent, bool charging)
@@ -1808,7 +1813,8 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +
 +void footer(Canvas &canvas)
 +{
-+    canvas.fill(margin, footerTop, screenWidth - 2 * margin, 1, line);
++    canvas.fill(0, footerTop, screenWidth, screenHeight - footerTop, bar);
++    canvas.fill(0, footerTop, screenWidth, 1, line);
 +}
 +
 +struct LogEntry {
@@ -1816,7 +1822,17 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +    std::u16string sender;
 +    std::u16string_view status;
 +    std::u16string_view location;
++    Ink statusInk;
++    Ink locationInk;
 +};
++
++constexpr int rowInset = 8;
++constexpr int rowLeft = 8;
++constexpr int rowRight = screenWidth - rowLeft;
++constexpr int senderLeft = rowLeft + rowInset;
++constexpr int messageLeft = 111;
++constexpr int badgeRight = rowRight - rowInset;
++constexpr int messageWidth = badgeRight - 40 - messageLeft;
 +
 +std::u16string_view deliveryText(Delivery delivery)
 +{
@@ -1885,41 +1901,82 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +    if (frame.location == LocationStatus::Off)
 +        return;
 +    const auto status = locationPreview(frame);
-+    canvas.text(headerStatusRight(frame) - textWidth(small, status), 7, status, small, secondary);
++    canvas.text(headerStatusRight(frame) - textWidth(small, status), 15, status, small, secondary);
 +}
 +
 +LogEntry measureEntry(ChatMessage &message)
 +{
 +    const auto location = message.location == LocationStatus::Off ? std::u16string_view{} : locationText(message.location);
 +    auto sender = message.outgoing ? std::u16string(u"You") : displayText(message.sender);
-+    LogEntry entry{displayText(message.text), fit(std::move(sender), medium, messageLeft - margin - 20),
-+                   deliveryText(message.delivery), location};
++    const bool locationIsNormal = message.location == LocationStatus::Ready || message.location == LocationStatus::Queued ||
++                                  message.location == LocationStatus::Transmitted;
++    LogEntry entry{displayText(message.text),
++                   fit(std::move(sender), medium, messageLeft - senderLeft - rowInset),
++                   deliveryText(message.delivery),
++                   location,
++                   message.delivery == Delivery::Unconfirmed ? peach : secondary,
++                   locationIsNormal ? secondary : peach};
 +    const auto rows = wrap(entry.text, medium, messageWidth);
 +    const int detailLines = static_cast<int>(!entry.status.empty()) + static_cast<int>(!entry.location.empty());
-+    message.heightPx = 10 + std::max<int>(1, rows.size()) * bodyStep + detailLines * labelStep;
++    message.heightPx = rowInset + 6 + std::max<int>(1, rows.size()) * bodyStep + detailLines * labelStep;
 +    return entry;
 +}
 +
-+void paintEntry(Canvas &canvas, const LogEntry &entry, int height, int top)
++void paintEntry(Canvas &canvas, const LogEntry &entry, const ChatMessage &message, int top, bool focused)
 +{
-+    int textTop = top + 4;
-+    canvas.text(margin, textTop, entry.sender, medium, foreground);
++    if (focused) {
++        canvas.fill(rowLeft, top, rowRight - rowLeft, message.heightPx, focusFill);
++        canvas.fill(rowLeft, top, 4, message.heightPx, accent);
++    }
++
++    int textTop = top + rowInset;
++    canvas.text(senderLeft, textTop, entry.sender, medium, foreground);
++    if (message.unread == UnreadState::Unread || message.unread == UnreadState::Presented) {
++        constexpr int dot = badgeRight - 6;
++        const int dotTop = textTop + 5;
++        canvas.fill(dot + 1, dotTop, 4, 6, peach);
++        canvas.fill(dot, dotTop + 1, 6, 4, peach);
++        canvas.text(dot - 6 - textWidth(small, u"NEW"), textTop + 2, u"NEW", small, peach);
++    }
 +    for (const auto row : wrap(entry.text, medium, messageWidth)) {
 +        canvas.text(messageLeft, textTop, row, medium, foreground);
 +        textTop += bodyStep;
 +    }
 +    if (!entry.status.empty()) {
-+        canvas.text(messageLeft, textTop, entry.status, small, secondary);
++        canvas.text(messageLeft, textTop, entry.status, small, entry.statusInk);
 +        textTop += labelStep;
 +    }
 +    if (!entry.location.empty())
-+        canvas.text(messageLeft, textTop, entry.location, small, secondary);
-+    canvas.fill(margin, top + height - 1, messageRight - margin, 1, line);
++        canvas.text(messageLeft, textTop, entry.location, small, entry.locationInk);
++    canvas.fill(rowLeft, top + message.heightPx - 1, rowRight - rowLeft, 1, line);
++}
++
++bool firstLineVisible(int top)
++{
++    const int textTop = top + rowInset;
++    return textTop >= bodyTop && textTop + medium[1] <= bodyBottom;
++}
++
++size_t focusedRow(const Frame &frame, int top)
++{
++    const auto count = frame.messages.size();
++    if (count == 0 || frame.followLatest)
++        return count ? count - 1 : count;
++
++    size_t firstIntersecting = count;
++    for (size_t i = 0; i < count && top < bodyBottom; ++i) {
++        if (firstLineVisible(top))
++            return i;
++        top += frame.messages[i].heightPx;
++        if (top > bodyTop && firstIntersecting == count)
++            firstIntersecting = i;
++    }
++    return firstIntersecting;
 +}
 +
 +int paintChat(Canvas &canvas, const Frame &frame)
 +{
-+    titleBar(canvas, u"Family");
++    titleBar(canvas, u"Family", frame.privateFamily);
 +    if (frame.messages.empty())
 +        canvas.text(margin, bodyTop + 19, u"No messages yet", medium, secondary);
 +    std::vector<LogEntry> entries;
@@ -1933,12 +1990,19 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +    const int maxScroll = std::max(0, height - viewport);
 +    const int offset = frame.followLatest ? maxScroll : std::clamp(frame.scrollY, 0, maxScroll);
 +    int top = bodyTop - offset;
++    const auto focus = focusedRow(frame, top);
 +    canvas.clip(bodyTop, bodyBottom);
-+    canvas.fill(messageLeft - 10, bodyTop, 1, std::min(height, viewport), line);
 +    for (size_t i = 0; i < entries.size() && top < bodyBottom; ++i) {
-+        const auto &message = frame.messages[i];
-+        if (top + message.heightPx > bodyTop)
-+            paintEntry(canvas, entries[i], message.heightPx, top);
++        auto &message = frame.messages[i];
++        if (top + message.heightPx > bodyTop) {
++            if (frame.trackReadVisibility && firstLineVisible(top)) {
++                if (message.unread == UnreadState::PendingVisible)
++                    message.unread = UnreadState::Read;
++                else if (message.unread == UnreadState::Unread)
++                    message.unread = UnreadState::Presented;
++            }
++            paintEntry(canvas, entries[i], message, top, i == focus);
++        }
 +        top += message.heightPx;
 +    }
 +    canvas.clip(0, screenHeight);
@@ -1951,30 +2015,32 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +    footer(canvas);
 +    const int noticeLeft = footerControls(canvas, maxScroll > 0, Backspace::None);
 +    if (frame.unread) {
-+        chevron(canvas, noticeLeft + 5, controlTop + 13, 0, 1, foreground);
-+        canvas.text(noticeLeft + 13, footerTop + 16, u"New message below", small, foreground);
++        chevron(canvas, noticeLeft + 5, controlTop + 13, 0, 1, peach);
++        canvas.text(noticeLeft + 13, footerTop + 11, u"New message below", small, peach);
 +    }
-+    button(canvas, 347, footerTop + 7, 117, 33, u"Reply", true);
++    constexpr int replyWidth = 117;
++    button(canvas, screenWidth - margin - replyWidth, footerTop + 2, replyWidth, 32, u"Reply", true);
 +    return maxScroll;
 +}
 +
 +void paintSetup(Canvas &canvas)
 +{
 +    titleBar(canvas, u"Set up Family");
-+    canvas.text(margin, 54, u"Connect to this Pager in the Meshtastic app.", medium, foreground);
-+    canvas.text(margin, 84, u"Add an encrypted channel named Family with a shared key.", small, secondary);
++    canvas.text(margin, 63, u"Connect to this Pager in the Meshtastic app.", medium, foreground);
++    canvas.text(margin, 93, u"Add an encrypted channel named Family with a shared key.", small, secondary);
 +}
 +
 +void menuRow(Canvas &canvas, int row, std::u16string_view label, bool selected, bool current = false)
 +{
 +    constexpr int width = screenWidth - 2 * margin;
 +    constexpr int right = screenWidth - margin - 14;
-+    const int top = bodyTop + row * 34;
++    const int top = bodyTop + row * 32;
 +    if (selected) {
-+        canvas.outline(margin, top, width, 30, foreground);
-+        pressArrow(canvas, right - controlSize, top + 5, foreground);
++        canvas.fill(margin, top, width, 31, focusFill);
++        canvas.fill(margin, top, 4, 31, accent);
++        pressArrow(canvas, right - controlSize, top + 5, accent);
 +    } else {
-+        canvas.fill(margin, top + 29, width, 1, line);
++        canvas.fill(margin, top + 30, width, 1, line);
 +    }
 +    canvas.text(margin + 12, top + 5, label, medium, foreground);
 +    if (current) {
@@ -2024,122 +2090,145 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +    footerControls(canvas, frame.presets.size() > 1, Backspace::Return);
 +}
 +
++void paintDraftPanel(Canvas &canvas, const Frame &frame, int bottom, bool showCount)
++{
++    constexpr int inset = 12;
++    constexpr int panelWidth = screenWidth - 2 * margin;
++    constexpr int textLeft = margin + inset;
++    constexpr int textTop = bodyTop + 6;
++    const int textBottom = bottom - (showCount ? small[1] + 9 : 5);
++    const auto lineCount = static_cast<size_t>(std::max(1, (textBottom - textTop) / medium[1]));
++    canvas.fill(margin, bodyTop, panelWidth, bottom - bodyTop, bar);
++    canvas.outline(margin, bodyTop, panelWidth, bottom - bodyTop, line);
++    canvas.clip(textTop, textBottom);
++    const auto text = displayText(frame.draft);
++    const auto rows = wrap(text, medium, panelWidth - 2 * inset - 4);
++    if (rows.empty()) {
++        canvas.fill(textLeft, textTop + 4, 2, medium[1] - 8, accent);
++    } else {
++        const size_t first = rows.size() > lineCount ? rows.size() - lineCount : 0;
++        int top = textTop;
++        for (size_t i = first; i < rows.size(); ++i, top += medium[1])
++            canvas.text(textLeft, top, rows[i], medium, foreground);
++        canvas.fill(textLeft + textWidth(medium, rows.back()) + 1, top - medium[1] + 4, 2, medium[1] - 8, accent);
++    }
++    canvas.clip(0, screenHeight);
++    if (showCount) {
++        char count[24];
++        std::snprintf(count, sizeof(count), "%u / %u", static_cast<unsigned>(frame.draft.size()),
++                      static_cast<unsigned>(MAX_TEXT_LENGTH));
++        const auto countText = displayText(count);
++        canvas.text(screenWidth - margin - inset - textWidth(small, countText), bottom - small[1] - 5, countText, small,
++                    secondary);
++    }
++}
++
 +void paintCompose(Canvas &canvas, const Frame &frame)
 +{
 +    titleBar(canvas, u"Write a message");
 +    paintLocationPreview(canvas, frame);
-+    canvas.outline(margin, bodyTop, screenWidth - 2 * margin, bodyBottom - bodyTop, line);
-+    if (frame.draft.empty()) {
-+        canvas.fill(28, 47, 2, 12, foreground);
-+    } else {
-+        const auto text = displayText(frame.draft);
-+        const auto rows = wrap(text, medium, screenWidth - 2 * margin - 28);
-+        const size_t first = rows.size() > 5 ? rows.size() - 5 : 0;
-+        int top = 43;
-+        for (size_t i = first; i < rows.size(); ++i, top += bodyStep) {
-+            canvas.text(28, top, rows[i], medium, foreground);
-+            if (i + 1 == rows.size())
-+                canvas.fill(28 + textWidth(medium, rows[i]) + 1, top + 4, 2, 12, foreground);
-+        }
-+    }
-+    char count[24];
-+    std::snprintf(count, sizeof(count), "%u / %u", static_cast<unsigned>(frame.draft.size()),
-+                  static_cast<unsigned>(MAX_TEXT_LENGTH));
-+    const auto countText = displayText(count);
-+    canvas.text(screenWidth - 29 - textWidth(small, countText), 150, countText, small, secondary);
++    paintDraftPanel(canvas, frame, bodyBottom, true);
 +    footer(canvas);
-+    footerControls(canvas, false, frame.draft.empty() ? Backspace::Return : Backspace::Delete);
-+    canvas.text(76, footerTop + 16, u"Hold Space: emoji", small, secondary);
++    const int noticeLeft = footerControls(canvas, false, frame.draft.empty() ? Backspace::Return : Backspace::Delete);
++    canvas.text(noticeLeft + 9, footerTop + 10, u"Hold Space for emoji", small, secondary);
 +    if (frame.draft.find_first_not_of(" \t\n\r") != std::string::npos)
-+        button(canvas, 347, footerTop + 7, 117, 33, u"Review", true);
++        button(canvas, screenWidth - margin - 117, footerTop + 2, 117, 32, u"Review", true);
 +}
 +
 +void paintEmoji(Canvas &canvas, const Frame &frame)
 +{
-+    titleBar(canvas, u"Emoji");
++    titleBar(canvas, u"Write a message");
++    paintLocationPreview(canvas, frame);
++    constexpr int pickerTop = bodyTop + 69;
++    paintDraftPanel(canvas, frame, pickerTop, false);
 +    const size_t pages = PagerFamilyEmoji::pageCount();
++    footer(canvas);
 +    if (!pages) {
-+        footer(canvas);
 +        footerControls(canvas, false, Backspace::Return);
 +        return;
 +    }
 +    const size_t index = std::min(frame.emojiPage, pages - 1);
 +    const auto &page = PagerFamilyEmoji::pageAt(index);
-+    auto heading = displayText(page.category);
-+    char counter[32];
-+    std::snprintf(counter, sizeof(counter), "  %u / %u", static_cast<unsigned>(index + 1), static_cast<unsigned>(pages));
-+    heading += displayText(counter);
-+    canvas.text(headerStatusRight(frame) - textWidth(small, heading), 7, heading, small, secondary);
 +
-+    constexpr int columns = 4;
++    constexpr int columns = 8;
 +    constexpr int width = (screenWidth - 2 * margin) / columns;
-+    constexpr int height = 43;
-+    constexpr int iconSize = 30;
-+    const int count = std::min(static_cast<int>(page.count), 2 * columns);
++    constexpr int tileTop = pickerTop + 4;
++    constexpr int tileSize = 36;
++    constexpr int iconSize = 28;
++    const int count = std::min(static_cast<int>(page.count), columns);
 +    for (int i = 0; i < count; ++i) {
 +        const auto &entry = page.entries[i];
-+        const int left = margin + (i % columns) * width;
-+        const int top = bodyTop + (i / columns) * height;
-+        if (i == frame.selected)
-+            canvas.outline(left + 4, top + 1, width - 8, height - 3, foreground);
++        const int left = margin + i * width;
++        if (i == frame.selected) {
++            const int focusLeft = left + (width - tileSize) / 2;
++            canvas.fill(focusLeft, tileTop, tileSize, tileSize, focusFill);
++            canvas.outline(focusLeft, tileTop, tileSize, tileSize, accent);
++        }
 +        const std::string_view utf8 = entry.utf8;
 +        size_t consumed = 0;
 +        const auto *emote = EmoteRenderer::findEmoteAt(utf8.data(), utf8.size(), 0, consumed);
 +        if (emote && consumed == utf8.size())
-+            canvas.centeredEmote(left + width / 2, top + 6, iconSize, *emote, foreground);
++            canvas.centeredEmote(left + width / 2, tileTop + (tileSize - iconSize) / 2, iconSize, *emote, foreground);
 +        else
-+            center(canvas, left, top + 10, width, u"?", medium, foreground);
++            center(canvas, left, tileTop + (tileSize - medium[1]) / 2, width, u"?", medium, foreground);
 +    }
 +
-+    constexpr int labelTop = bodyTop + 2 * height + 5;
-+    constexpr int draftLeft = margin + 53;
++    constexpr int labelTop = tileTop + tileSize + 4;
++    char counter[32];
++    std::snprintf(counter, sizeof(counter), "  %u / %u", static_cast<unsigned>(index + 1), static_cast<unsigned>(pages));
++    canvas.text(margin, labelTop + (medium[1] - small[1]) / 2, displayText(page.category) + displayText(counter), small,
++                secondary);
 +    if (frame.selected >= 0 && frame.selected < count) {
-+        const auto label = displayText(page.entries[frame.selected].label);
-+        canvas.text(margin, labelTop, label, medium, foreground);
++        constexpr int cueInset = 112;
++        constexpr int cueWidth = screenWidth - 2 * (margin + cueInset);
++        center(canvas, margin + cueInset, labelTop, cueWidth,
++               fit(displayText(page.entries[frame.selected].label), medium, cueWidth), medium, foreground);
 +    }
-+    canvas.fill(margin, labelTop + 24, screenWidth - 2 * margin, 1, line);
-+    canvas.text(margin, labelTop + 30, u"Draft", small, secondary);
-+    const auto draft = frame.draft.empty() ? std::u16string(u"Empty") : displayText(frame.draft);
-+    canvas.text(draftLeft, labelTop + 30, fit(draft, small, screenWidth - margin - draftLeft), small, foreground);
 +
-+    footer(canvas);
 +    const int noticeLeft = footerControls(canvas, pages > 1 || count > 1, Backspace::Return);
 +    if (frame.emojiFull)
-+        canvas.text(noticeLeft + 7, footerTop + 16, u"No room for this emoji", small, foreground);
-+    pressArrow(canvas, screenWidth - margin - 76, controlTop, foreground);
-+    canvas.text(screenWidth - margin - 51, footerTop + 14, u"Insert", medium, foreground);
++        canvas.text(noticeLeft + 7, footerTop + 10, u"No room for this emoji", small, foreground);
++    button(canvas, screenWidth - margin - 117, footerTop + 2, 117, 32, u"Insert", true);
 +}
 +
 +void paintConfirm(Canvas &canvas, const Frame &frame)
 +{
 +    titleBar(canvas, u"Send to Family?");
-+    constexpr int textTop = bodyTop + 9;
-+    constexpr int textWidth = screenWidth - 2 * margin - 24;
-+    constexpr int textHeight = bodyBottom - textTop - 8;
++    constexpr int inset = 12;
++    constexpr int panelWidth = screenWidth - 2 * margin;
++    constexpr int textLeft = margin + inset;
++    constexpr int textTop = bodyTop + 6;
++    constexpr int copyWidth = panelWidth - 2 * inset;
++    constexpr int textHeight = bodyBottom - textTop - 5;
++    canvas.fill(margin, bodyTop, panelWidth, bodyBottom - bodyTop, bar);
++    canvas.outline(margin, bodyTop, panelWidth, bodyBottom - bodyTop, line);
 +    const uint8_t *font = medium;
 +    const auto text = displayText(frame.draft);
-+    auto rows = wrap(text, font, textWidth);
++    auto rows = wrap(text, font, copyWidth);
 +    if (rows.size() > static_cast<size_t>(textHeight / font[1])) {
 +        font = small;
-+        rows = wrap(text, font, textWidth);
++        rows = wrap(text, font, copyWidth);
 +    }
 +    const auto previewLines = static_cast<size_t>(textHeight / font[1]);
 +    const size_t count = std::min(rows.size(), previewLines);
 +    for (size_t i = 0; i < count; ++i) {
 +        const int top = textTop + static_cast<int>(i) * font[1];
 +        if (i + 1 == count && rows.size() > count)
-+            canvas.text(28, top, fit(std::u16string(rows[i]) + u"...", font, textWidth), font, foreground);
++            canvas.text(textLeft, top, fit(std::u16string(rows[i]) + u"...", font, copyWidth), font, foreground);
 +        else
-+            canvas.text(28, top, rows[i], font, foreground);
++            canvas.text(textLeft, top, rows[i], font, foreground);
 +    }
 +    footer(canvas);
-+    const int noticeLeft = footerControls(canvas, true, Backspace::Return);
++    const int noticeLeft = footerControls(canvas, true, Backspace::Return) + 7;
++    constexpr int buttonWidth = 110;
++    constexpr int sendLeft = screenWidth - margin - buttonWidth;
++    constexpr int backLeft = sendLeft - buttonWidth - 8;
 +    if (frame.sendFailed)
-+        canvas.text(noticeLeft + 7, footerTop + 16, u"Could not send", small, foreground);
++        canvas.text(noticeLeft, footerTop + 10, u"Could not send", small, foreground);
 +    else
-+        canvas.text(noticeLeft + 7, footerTop + 16, locationPreview(frame), small, secondary);
-+    button(canvas, 236, footerTop + 7, 106, 33, u"Go back", frame.selected == 0);
-+    button(canvas, 353, footerTop + 7, 111, 33, u"Send", frame.selected == 1);
++        canvas.text(noticeLeft, footerTop + 10, fit(locationPreview(frame), small, backLeft - noticeLeft - 8), small, secondary);
++    button(canvas, backLeft, footerTop + 2, buttonWidth, 32, u"Go back", frame.selected == 0);
++    button(canvas, sendLeft, footerTop + 2, buttonWidth, 32, u"Send", frame.selected == 1);
 +}
 +
 +void paintNotifications(Canvas &canvas, const Frame &frame)
@@ -2151,7 +2240,7 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +    footer(canvas);
 +    const int noticeLeft = footerControls(canvas, true, Backspace::Return);
 +    if (frame.settingsFailed)
-+        canvas.text(noticeLeft + 7, footerTop + 16, u"Could not save", small, foreground);
++        canvas.text(noticeLeft + 7, footerTop + 11, u"Could not save", small, peach);
 +}
 +
 +struct FindDiagnostic {
@@ -2183,13 +2272,30 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +    return {frame.ownLocationFresh ? std::u16string_view{} : u"No current GPS fix", shareHint};
 +}
 +
++void paintNorthUpBearing(Canvas &canvas, int x, int top, std::string_view bearing, Ink ink)
++{
++    const int east = bearing.find('E') != std::string_view::npos ? 1 : bearing.find('W') != std::string_view::npos ? -1 : 0;
++    const int south = bearing.find('S') != std::string_view::npos ? 1 : bearing.find('N') != std::string_view::npos ? -1 : 0;
++    if (east == 0 && south == 0)
++        return;
++
++    center(canvas, x - 8, top, 16, u"N", small, secondary);
++    const int y = top + 24;
++    canvas.fill(x - 11, y, 2, 1, line);
++    canvas.fill(x + 10, y, 2, 1, line);
++    canvas.fill(x, y + 9, 1, 2, line);
++    for (int step = -4; step <= 6; ++step)
++        canvas.fill(x + step * east, y + step * south, 2, 2, ink);
++    chevron(canvas, x + 6 * east, y + 6 * south, east, south, ink);
++}
++
 +void paintFindFamily(Canvas &canvas, const Frame &frame)
 +{
 +    titleBar(canvas, u"Find Family");
-+    constexpr int listTop = bodyTop;
-+    constexpr int rowHeight = (footerTop - listTop - 5) / FIND_VISIBLE_ROWS;
++    constexpr int rowHeight = (bodyBottom - bodyTop) / FIND_VISIBLE_ROWS;
 +    constexpr int trackHeight = rowHeight * FIND_VISIBLE_ROWS;
-+    constexpr int rangeRight = screenWidth - margin - 8;
++    constexpr int bearingCenter = screenWidth - margin - 17;
++    constexpr int rangeRight = bearingCenter - 23;
 +    const auto *rangeFont = FONT_LARGE_LOCAL;
 +    const int count = frame.locations ? static_cast<int>(frame.locations->size()) : 0;
 +    const auto diagnostic = findDiagnostic(frame, count == 0);
@@ -2197,39 +2303,41 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +    const int first = std::clamp(frame.selected, 0, maximum);
 +    if (count == 0) {
 +        const bool hasStatus = !diagnostic.status.empty();
-+        const int messageTop = footerTop / 2 - (hasStatus ? 29 : 18);
++        const int messageTop = (bodyTop + bodyBottom) / 2 - (hasStatus ? 28 : 18);
 +        canvas.text(margin, messageTop, u"No Family locations yet", medium, foreground);
 +        if (hasStatus)
-+            canvas.text(margin, messageTop + 29, diagnostic.status, small, foreground);
-+        canvas.text(margin, messageTop + (hasStatus ? 47 : 29), diagnostic.hint, small, secondary);
++            canvas.text(margin, messageTop + 25, diagnostic.status, small, peach);
++        canvas.text(margin, messageTop + (hasStatus ? 43 : 25), diagnostic.hint, small, secondary);
 +    } else {
 +        const int last = std::min(count, first + FIND_VISIBLE_ROWS);
 +        for (int i = first; i < last; ++i) {
 +            const auto &member = (*frame.locations)[i];
-+            const int top = listTop + (i - first) * rowHeight;
++            const int top = bodyTop + (i - first) * rowHeight;
 +            const auto distance = displayText(member.distance);
 +            const int distanceLeft = rangeRight - textWidth(rangeFont, distance);
 +            const auto name = fit(displayText(member.name), medium, distanceLeft - margin - 18);
++            const Ink detail = member.stale ? peach : secondary;
 +            canvas.text(margin, top + 4, name, medium, foreground);
-+            canvas.text(margin, top + 26, displayText(member.age), small, secondary);
++            canvas.text(margin, top + 25, displayText(member.age), small, detail);
 +            canvas.text(distanceLeft, top, distance, rangeFont, foreground);
 +            if (member.stale && !distance.empty()) {
 +                constexpr std::u16string_view label = u"Last report";
-+                canvas.text(rangeRight - textWidth(small, label), top + 26, label, small, secondary);
++                canvas.text(rangeRight - textWidth(small, label), top + 25, label, small, detail);
 +            }
++            paintNorthUpBearing(canvas, bearingCenter, top + 1, member.bearing, member.stale ? peach : accent);
 +            if (i + 1 < last)
-+                canvas.fill(margin, top + rowHeight - 1, rangeRight - margin, 1, line);
++                canvas.fill(margin, top + rowHeight - 1, screenWidth - 2 * margin, 1, line);
 +        }
 +    }
 +    if (maximum) {
 +        const int thumbHeight = std::max(17, trackHeight * FIND_VISIBLE_ROWS / count);
-+        canvas.fill(screenWidth - 8, listTop, 2, trackHeight, line);
-+        canvas.fill(screenWidth - 8, listTop + first * (trackHeight - thumbHeight) / maximum, 2, thumbHeight, secondary);
++        canvas.fill(screenWidth - 6, bodyTop, 2, trackHeight, line);
++        canvas.fill(screenWidth - 6, bodyTop + first * (trackHeight - thumbHeight) / maximum, 2, thumbHeight, accent);
 +    }
 +    footer(canvas);
 +    footerControls(canvas, maximum > 0, Backspace::Return);
 +    if (count && !diagnostic.status.empty())
-+        canvas.text(rangeRight - textWidth(small, diagnostic.status), footerTop + 16, diagnostic.status, small, foreground);
++        canvas.text(screenWidth - margin - textWidth(small, diagnostic.status), footerTop + 10, diagnostic.status, small, peach);
 +}
 +
 +void paintShareLocation(Canvas &canvas, const Frame &frame)
@@ -2238,11 +2346,11 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +    paintLocationPreview(canvas, frame);
 +    menuRow(canvas, 0, u"Off", frame.selected == 0, !frame.shareLocation);
 +    menuRow(canvas, 1, u"On", frame.selected == 1, frame.shareLocation);
-+    canvas.text(margin, 108, u"A fresh GPS fix goes only to Family when you send a message.", small, secondary);
++    canvas.text(margin, 120, u"A fresh GPS fix goes only to Family when you send a message.", small, secondary);
 +    footer(canvas);
 +    const int noticeLeft = footerControls(canvas, true, Backspace::Return);
 +    if (frame.settingsFailed)
-+        canvas.text(noticeLeft + 7, footerTop + 16, u"Could not save", small, foreground);
++        canvas.text(noticeLeft + 7, footerTop + 11, u"Could not save", small, peach);
 +}
 +
 +} // namespace
@@ -2299,10 +2407,10 @@ index 0000000000000000000000000000000000000000..a3793f15ecca0164831c75192acaca5f
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.h b/src/graphics/PagerFamilyChatView.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..5ae58dd7fc9ee35bb3ecf9736c82c12e4dee0081
+index 0000000000000000000000000000000000000000..344f1022c0819742d791c8797df34c9e9cfd7dc3
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.h
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,77 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2323,6 +2431,7 @@ index 0000000000000000000000000000000000000000..5ae58dd7fc9ee35bb3ecf9736c82c12e
 +
 +enum class Page { Setup, Chat, Reply, Quick, Compose, Confirm, Notifications, FindFamily, ShareLocation, Emoji };
 +enum class Delivery { None, Pending, Relayed, Unconfirmed };
++enum class UnreadState : uint8_t { Read, PendingVisible, Unread, Presented };
 +enum class LocationStatus { Off, Ready, Queued, NoFix, Stale, Blocked, QueueFailed, GpsDisabled, Transmitted, TxFailed, TxUnconfirmed };
 +enum class ReplyOption { Quick, Compose, Notifications, FindFamily, ShareLocation, Count };
 +
@@ -2331,6 +2440,7 @@ index 0000000000000000000000000000000000000000..5ae58dd7fc9ee35bb3ecf9736c82c12e
 +    std::string age;
 +    std::string distance;
 +    bool stale = false;
++    std::string bearing;
 +};
 +
 +struct ChatMessage {
@@ -2341,6 +2451,7 @@ index 0000000000000000000000000000000000000000..5ae58dd7fc9ee35bb3ecf9736c82c12e
 +    int heightPx = 0;
 +    uint32_t packetId = 0;
 +    LocationStatus location = LocationStatus::Off;
++    UnreadState unread = UnreadState::Read;
 +};
 +
 +struct Frame {
@@ -2367,9 +2478,11 @@ index 0000000000000000000000000000000000000000..5ae58dd7fc9ee35bb3ecf9736c82c12e
 +    PagerFamilyLocation::ReceiveStatus receiveStatus = PagerFamilyLocation::ReceiveStatus::Waiting;
 +    size_t emojiPage = 0;
 +    bool emojiFull = false;
++    bool trackReadVisibility = false;
++    bool privateFamily = false;
 +};
 +
-+// Chat layout records each measured bubble's height including its gap and returns the maximum scroll offset.
++// Chat layout records each row height and returns the maximum scroll offset.
 +int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame);
 +
 +} // namespace graphics::PagerFamilyChatView
@@ -2377,10 +2490,10 @@ index 0000000000000000000000000000000000000000..5ae58dd7fc9ee35bb3ecf9736c82c12e
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc0b4e1a3c
+index 0000000000000000000000000000000000000000..c66932fd572b2a73ab501795aa7eb91e1145fde3
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,827 @@
+@@ -0,0 +1,870 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2418,6 +2531,7 @@ index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc
 +using PagerFamilyChatView::MAX_TEXT_LENGTH;
 +using PagerFamilyChatView::Page;
 +using PagerFamilyChatView::ReplyOption;
++using PagerFamilyChatView::UnreadState;
 +using PagerFamilyAlerts::Mode;
 +
 +constexpr size_t HISTORY_LIMIT = 40;
@@ -2475,6 +2589,7 @@ index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc
 +bool samplingGps = false;
 +uint32_t composeGeneration = 0;
 +uint32_t activeComposeGeneration = 0;
++uint32_t lastChatInputGeneration = 0;
 +
 +bool isLocationPreparation(Page page)
 +{
@@ -2482,11 +2597,20 @@ index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc
 +           page == Page::ShareLocation;
 +}
 +
++void markPendingUnread()
++{
++    for (auto &message : messages) {
++        if (message.unread == UnreadState::PendingVisible)
++            message.unread = UnreadState::Unread;
++    }
++}
++
 +void updatePageActivity()
 +{
 +    if (!screenAwake || view.page != Page::Chat || !view.followLatest) {
 +        view.latestChatPainted = false;
 +        view.pendingMessagePaint.reset();
++        markPendingUnread();
 +    }
 +    if (!screenAwake || view.page != Page::Compose)
 +        activeComposeGeneration = 0;
@@ -2519,6 +2643,26 @@ index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc
 +bool channelAvailable()
 +{
 +    return familyChannel >= 0 && familyFingerprint != 0;
++}
++
++bool chatIsExposed()
++{
++    return channelAvailable() && view.page == Page::Chat && screenAwake && screen && screen->isFamilyFrameActive() &&
++           !screen->isOverlayBannerShowing();
++}
++
++void acknowledgePresentedMessages(bool exposed)
++{
++    const auto inputGeneration = PagerFamilyReminder::inputGeneration();
++    if (inputGeneration == lastChatInputGeneration)
++        return;
++    lastChatInputGeneration = inputGeneration;
++    if (exposed) {
++        for (auto &message : messages) {
++            if (message.unread == UnreadState::Presented)
++                message.unread = UnreadState::Read;
++        }
++    }
 +}
 +
 +std::string senderName(uint32_t sender)
@@ -2564,7 +2708,7 @@ index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc
 +void appendMessage(ChatMessage message)
 +{
 +    if (messages.size() == HISTORY_LIMIT) {
-+        // Hold the same scroll position relative to the surviving bubbles.
++        // Hold the same scroll position relative to the surviving rows.
 +        const auto &oldest = messages.front();
 +        view.scrollY = std::max(0, view.scrollY - oldest.heightPx);
 +        view.maxScrollY = std::max(0, view.maxScrollY - oldest.heightPx);
@@ -2707,8 +2851,10 @@ index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc
 +        const auto &member = members[i];
 +        const bool staleOrUntimed = member.stale || member.ageSeconds == UINT32_MAX;
 +        const bool comparable = ownFresh && member.hasDistance;
++        const auto *bearing = comparable && member.direction ? member.direction : "";
 +        locations.push_back({senderName(member.sender), formatAge(member),
-+                             comparable ? formatDistance(member.distanceMeters, member.direction) : std::string{}, staleOrUntimed});
++                             comparable ? formatDistance(member.distanceMeters, bearing) : std::string{}, staleOrUntimed,
++                             bearing});
 +    }
 +    return locations;
 +}
@@ -3030,7 +3176,8 @@ index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc
 +        view.pendingMessagePaint = PendingMessagePaint{packet.from, packet.id};
 +    else
 +        view.pendingMessagePaint.reset();
-+    appendMessage({std::move(text), senderName(packet.from), false, Delivery::None, 0, packet.id});
++    const auto unread = visibleBeforeArrival ? UnreadState::PendingVisible : UnreadState::Unread;
++    appendMessage({std::move(text), senderName(packet.from), false, Delivery::None, 0, packet.id, LocationStatus::Off, unread});
 +    PagerFamilyReminder::onAcceptedMessage(packet, visibleBeforeArrival);
 +    if (screen)
 +        screen->runNow();
@@ -3084,6 +3231,7 @@ index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc
 +        return false;
 +    if (syncChannel() || !channelAvailable())
 +        return true;
++    acknowledgePresentedMessages(chatIsExposed());
 +
 +    switch (view.page) {
 +    case Page::Chat:
@@ -3142,6 +3290,10 @@ index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc
 +                                                      : LocationStatus::Off;
 +    const auto receiveStatus = page == Page::FindFamily && locations.empty() ? PagerFamilyLocation::receiveStatus()
 +                                                                           : PagerFamilyLocation::ReceiveStatus::Waiting;
++    const bool fullFrame = x == 0 && y == 0;
++    const bool trackReadVisibility = fullFrame && chatIsExposed();
++    if (fullFrame)
++        acknowledgePresentedMessages(trackReadVisibility);
 +    const PagerFamilyChatView::Frame frame{page,
 +                                         messages,
 +                                         presets,
@@ -3164,8 +3316,12 @@ index 0000000000000000000000000000000000000000..7120a5126ca37807cdb73bd1fa619bbc
 +                                         page != Page::FindFamily || PagerFamilyLocation::receiveTimeReady(),
 +                                         receiveStatus,
 +                                         view.emojiPage,
-+                                         view.emojiFull};
++                                         view.emojiFull,
++                                         trackReadVisibility,
++                                         page == Page::Chat && channelAvailable()};
 +    const int maxScrollY = PagerFamilyChatView::drawFrame(display, x, y, frame);
++    if (fullFrame)
++        markPendingUnread();
 +    view.latestChatPainted = page == Page::Chat && screenAwake && screen && screen->isFamilyFrameActive() &&
 +                             !frame.showStockOverlay && x == 0 && y == 0 && (frame.followLatest || frame.scrollY >= maxScrollY);
 +    if (!view.latestChatPainted) {
@@ -6650,7 +6806,7 @@ index 0000000000000000000000000000000000000000..7bbb8e7300658528b2fab4deb9083c44
 +
 +#endif
 diff --git a/variants/esp32s3/tlora-pager/variant.h b/variants/esp32s3/tlora-pager/variant.h
-index d97f864c3e8e9d2fdf53def9d82084c1fe5a240c..29c0c721e505e52eff60e21372d32ec62e0b499e 100644
+index d97f864c3e8e9d2fdf53def9d82084c1fe5a240c..6dfe242ec0db25090ecd489422eb5e3f9df84b69 100644
 --- a/variants/esp32s3/tlora-pager/variant.h
 +++ b/variants/esp32s3/tlora-pager/variant.h
 @@ -23,6 +23,10 @@
@@ -6658,7 +6814,7 @@ index d97f864c3e8e9d2fdf53def9d82084c1fe5a240c..29c0c721e505e52eff60e21372d32ec6
  #define HAS_PHYSICAL_KEYBOARD 1
  
 +#if defined(PAGER_FAMILY_UI) && !defined(TFT_MESH_OVERRIDE)
-+#define TFT_MESH_OVERRIDE COLOR565(244, 241, 231)
++#define TFT_MESH_OVERRIDE COLOR565(255, 240, 228)
 +#endif
 +
  #define I2C_SDA SDA

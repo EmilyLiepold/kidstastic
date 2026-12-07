@@ -12,9 +12,9 @@ An unread Family conversation can alert once more after two minutes. A real key 
 
 ## Emoji in Family messages
 
-While writing a message, tap Space to type a space or hold it for about 600 ms and release to open the emoji picker. Turn the wheel to browse favorites and the rest of the catalog. Press the wheel or Enter to add the highlighted emoji to the draft, or press Backspace to return to the draft. Review the message before sending. Emoji count toward the 200-byte limit, and Backspace in the draft removes the whole emoji.
+While writing a message, tap Space to type a space or hold it for about 600 ms and release to open the emoji strip below the draft. Turn the wheel to browse favorites and the rest of the catalog. Press the wheel or Enter to add the highlighted emoji to the draft, or press Backspace to close the strip. Review the message before sending. Emoji count toward the 200-byte limit, and Backspace in the draft removes the whole emoji.
 
-The Desk Accessory interface uses Microsoft's [Fluent Emoji](https://github.com/microsoft/fluentui-emoji/tree/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc) artwork for eight color favorites. The source archive contains the MIT notice at `firmware/src/graphics/PagerFamilyFavoriteArt.LICENSE.md`.
+Porch Radio uses Microsoft's [Fluent Emoji](https://github.com/microsoft/fluentui-emoji/tree/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc) artwork for eight color favorites. The source archive contains the MIT notice at `firmware/src/graphics/PagerFamilyFavoriteArt.LICENSE.md`.
 
 ## Find Family and share a fix
 
