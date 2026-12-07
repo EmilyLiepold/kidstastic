@@ -72,7 +72,7 @@ class ExternalNotificationModule
 {
   public:
     void notifyFamilyMessage(const meshtastic_MeshPacket &packet, bool visibleBeforeArrival);
-    void familyMessagePainted(uint32_t sender, uint32_t packetId);
+    void familyConversationRead();
     void familyReminderSettingsChanged();
     int32_t familyAlertSleepBudgetMs(uint32_t now);
     bool wantPacket(const meshtastic_MeshPacket *packet);

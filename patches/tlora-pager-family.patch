@@ -991,13 +991,13 @@ index f6cb4d0117a12c50cb62b709e24e03caaaefd00c..7ed66d018752b46112522c7fd7957da4
      int splitConfiguredMessages();
      int getNextIndex();
 diff --git a/src/modules/ExternalNotificationModule.cpp b/src/modules/ExternalNotificationModule.cpp
-index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7eb585ad4d 100644
+index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..87f9cb118348232c3e91d095dbe64f773e9841ba 100644
 --- a/src/modules/ExternalNotificationModule.cpp
 +++ b/src/modules/ExternalNotificationModule.cpp
 @@ -24,6 +24,17 @@
  #include "mesh/generated/meshtastic/rtttl.pb.h"
  #include <Arduino.h>
- 
+
 +#ifdef PAGER_FAMILY_UI
 +#include "graphics/PagerFamilyAlerts.h"
 +#include "graphics/PagerFamilyChannel.h"
@@ -1027,10 +1027,10 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
 
  #define ASCII_BELL 0x07
 
-@@ -67,8 +86,39 @@ uint32_t externalTurnedOn[3] = {};
- 
+@@ -67,8 +86,44 @@ uint32_t externalTurnedOn[3] = {};
+
  static const char *rtttlConfigFile = "/prefs/ringtone.proto";
- 
+
 +#ifdef PAGER_FAMILY_UI
 +// Two quick pairs, with a slightly longer gap between them.
 +static constexpr char familyRingtone[] = "Comms:d=8,o=6,b=160:c,32p,e,8p,c,32p,e,32p";
@@ -1040,7 +1040,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
  {
 +#ifdef PAGER_FAMILY_UI
 +    const auto context = familyReminderContext();
-+    const auto due = familyReminder.check(millis(), context);
++    auto due = familyReminder.check(millis(), context);
 +    if (due.repeat) {
 +#ifdef T_LORA_PAGER
 +        // The keyboard worker follows this task after a sleep wake. Account for raw presses already in its FIFO.
@@ -1051,8 +1051,13 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
 +        constexpr uint32_t pendingWheel = 0;
 +#endif
 +        if (!familyReminder.hasWheelInputSinceArrival(pendingWheel) &&
-+            graphics::PagerFamilyReminder::inputGeneration() == context.localInputGeneration)
++            !familyReminder.hasUnprocessedLocalInput())
 +            playFamilyAlert(context.channelGeneration);
++        else {
++            const auto now = millis();
++            familyReminder.deferForDisplay(now);
++            due.waitMs = familyReminder.waitMs(now);
++        }
 +    }
 +    if (familySoundPlaying) {
 +        if (context.enabled && familySoundGeneration == context.channelGeneration &&
@@ -1067,7 +1072,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
      if (!moduleConfig.external_notification.enabled) {
          return INT32_MAX; // we don't need this thread here...
      } else {
-@@ -137,10 +187,10 @@ int32_t ExternalNotificationModule::runOnce()
+@@ -137,10 +192,10 @@ int32_t ExternalNotificationModule::runOnce()
              if (audioThread->isPlaying()) {
                  // Continue playing
              } else if (isNagging && (nagCycleCutoff >= millis())) {
@@ -1080,16 +1085,16 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
          }
  #endif
          // now let the PWM buzzer play
-@@ -157,6 +207,7 @@ int32_t ExternalNotificationModule::runOnce()
- 
+@@ -157,6 +212,7 @@ int32_t ExternalNotificationModule::runOnce()
+
          return delay;
      }
 +#endif
  }
- 
+
  /**
-@@ -173,7 +224,12 @@ bool ExternalNotificationModule::canBuzz()
- 
+@@ -173,7 +229,12 @@ bool ExternalNotificationModule::canBuzz()
+
  bool ExternalNotificationModule::wantPacket(const meshtastic_MeshPacket *p)
  {
 +#ifdef PAGER_FAMILY_UI
@@ -1099,12 +1104,12 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
      return MeshService::isTextPayload(p);
 +#endif
  }
- 
+
  /**
-@@ -244,8 +300,24 @@ bool ExternalNotificationModule::nagging()
+@@ -244,8 +305,24 @@ bool ExternalNotificationModule::nagging()
      return isNagging;
  }
- 
+
 +void ExternalNotificationModule::setMute(bool mute)
 +{
 +    isSilenced = mute;
@@ -1126,33 +1131,33 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
      LOG_INFO("Turning off external notification: ");
      LOG_INFO("Stop RTTTL playback");
      rtttl::stop();
-@@ -275,6 +347,7 @@ void ExternalNotificationModule::stopNow()
+@@ -275,6 +352,7 @@ void ExternalNotificationModule::stopNow()
      pinMode(0, INPUT);
  #endif
  #endif
 +#endif
  }
- 
+
  ExternalNotificationModule::ExternalNotificationModule()
-@@ -307,7 +380,7 @@ ExternalNotificationModule::ExternalNotificationModule()
+@@ -307,7 +385,7 @@ ExternalNotificationModule::ExternalNotificationModule()
      // moduleConfig.external_notification.alert_message_buzzer = true;
- 
+
      if (moduleConfig.external_notification.enabled) {
 -#if !defined(MESHTASTIC_EXCLUDE_INPUTBROKER)
 +#if !defined(MESHTASTIC_EXCLUDE_INPUTBROKER) && !defined(PAGER_FAMILY_UI)
          if (inputBroker) // put our callback in the inputObserver list
              inputObserver.observe(inputBroker);
  #endif
-@@ -356,12 +429,125 @@ ExternalNotificationModule::ExternalNotificationModule()
+@@ -356,12 +434,127 @@ ExternalNotificationModule::ExternalNotificationModule()
          }
      } else {
          LOG_INFO("External Notification Module Disabled");
 +#ifndef PAGER_FAMILY_UI
          disable();
 +#endif
-+    }
-+}
-+
+     }
+ }
+
 +#ifdef PAGER_FAMILY_UI
 +namespace graphics::PagerFamilyReminder
 +{
@@ -1163,10 +1168,10 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
 +        externalNotificationModule->notifyFamilyMessage(packet, visibleBeforeArrival);
 +}
 +
-+void onMessagePainted(uint32_t sender, uint32_t packetId)
++void onConversationRead()
 +{
 +    if (externalNotificationModule)
-+        externalNotificationModule->familyMessagePainted(sender, packetId);
++        externalNotificationModule->familyConversationRead();
 +}
 +
 +void onSettingsChanged()
@@ -1215,10 +1220,12 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
 +    }
 +}
 +
-+void ExternalNotificationModule::familyMessagePainted(uint32_t sender, uint32_t packetId)
++void ExternalNotificationModule::familyConversationRead()
 +{
-+    familyReminder.painted(sender, packetId);
-+    if (!familySoundPlaying && !familyReminder.pending())
++    if (!familyReminder.pending())
++        return;
++    familyReminder.clear();
++    if (!familySoundPlaying)
 +        setIntervalFromNow(INT32_MAX);
 +}
 +
@@ -1256,10 +1263,10 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
 +            familySoundGeneration = generation;
 +        }
 +        break;
-     }
- }
++    }
++}
 +#endif
-
++
  ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshPacket &mp)
  {
 +#ifdef PAGER_FAMILY_UI
@@ -1269,7 +1276,7 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
      // Trigger external notification if enabled and not muted; isSilenced is from temporary mute toggles
      if (moduleConfig.external_notification.enabled && !isSilenced) {
          if (!isFromUs(&mp)) {
-@@ -445,7 +631,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
+@@ -445,7 +638,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
 
                      if (moduleConfig.external_notification.use_i2s_as_buzzer) {
  #ifdef HAS_I2S
@@ -1278,22 +1285,22 @@ index 0a1c4a6dd400bcac7c62c0ba605179852e839b4f..fe42462c238ea8074f264a844f28ec7e
  #endif
                      } else if (moduleConfig.external_notification.use_pwm) {
                          rtttl::begin(config.device.buzzer_gpio, rtttlConfig.ringtone);
-@@ -460,6 +646,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
+@@ -460,6 +653,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
      } else {
          LOG_INFO("External Notification Module Disabled or muted");
      }
 +#endif
- 
+
      return ProcessMessage::CONTINUE; // Let others look at this message also if they want
  }
 diff --git a/src/modules/ExternalNotificationModule.h b/src/modules/ExternalNotificationModule.h
-index 8781c1ca84a1d1cf7d44f5ec9ccd5814b08852e8..973f769ca8f4a15482895cb7be08e4c98e0359ad 100644
+index 8781c1ca84a1d1cf7d44f5ec9ccd5814b08852e8..a303d3547df068b3a35b17e1222553ea1f37c52a 100644
 --- a/src/modules/ExternalNotificationModule.h
 +++ b/src/modules/ExternalNotificationModule.h
 @@ -41,6 +41,10 @@ class rtttl
  #include <Arduino.h>
  #include <functional>
- 
+
 +#ifdef PAGER_FAMILY_UI
 +#include "graphics/PagerFamilyReminder.h"
 +#endif
@@ -1304,30 +1311,30 @@ index 8781c1ca84a1d1cf7d44f5ec9ccd5814b08852e8..973f769ca8f4a15482895cb7be08e4c9
 @@ -65,7 +69,7 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
      void setExternalState(uint8_t index = 0, bool on = false);
      bool getExternal(uint8_t index = 0);
- 
+
 -    void setMute(bool mute) { isSilenced = mute; }
 +    void setMute(bool mute);
      bool getMute() { return isSilenced; }
- 
+
      bool canBuzz();
 @@ -73,6 +77,13 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
- 
+
      void stopNow();
- 
+
 +#ifdef PAGER_FAMILY_UI
 +    void notifyFamilyMessage(const meshtastic_MeshPacket &packet, bool visibleBeforeArrival);
-+    void familyMessagePainted(uint32_t sender, uint32_t packetId);
++    void familyConversationRead();
 +    void familyReminderSettingsChanged();
 +    int32_t familyAlertSleepBudgetMs(uint32_t now);
 +#endif
 +
      void handleGetRingtone(const meshtastic_MeshPacket &req, meshtastic_AdminMessage *response);
      void handleSetRingtone(const char *from_msg);
- 
+
 @@ -91,9 +102,18 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
- 
+
      bool isSilenced = false;
- 
+
 +#ifdef PAGER_FAMILY_UI
 +    bool familySoundPlaying = false;
 +    uint32_t familySoundGeneration = 0;
@@ -1341,7 +1348,7 @@ index 8781c1ca84a1d1cf7d44f5ec9ccd5814b08852e8..973f769ca8f4a15482895cb7be08e4c9
                                                                   meshtastic_AdminMessage *request,
                                                                   meshtastic_AdminMessage *response) override;
  };
- 
+
 -extern ExternalNotificationModule *externalNotificationModule;
 \ No newline at end of file
 +extern ExternalNotificationModule *externalNotificationModule;
@@ -1664,10 +1671,10 @@ index 0000000000000000000000000000000000000000..6c9d75b6388e98d3e4324a9d1044159e
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..81f0b038f9948d8e00dd369db73dd5a21ef8fdcd
+index 0000000000000000000000000000000000000000..5af82d0b3768b47f00069baf3a97d3c69ef6538a
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.cpp
-@@ -0,0 +1,1235 @@
+@@ -0,0 +1,1236 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2361,6 +2368,7 @@ index 0000000000000000000000000000000000000000..81f0b038f9948d8e00dd369db73dd5a2
 +        auto &message = frame.messages[i];
 +        if (top + message.heightPx > bodyTop) {
 +            if (frame.trackReadVisibility && firstLineVisible(top)) {
++                message.visibleForRead = true;
 +                if (message.unread == UnreadState::PendingVisible)
 +                    message.unread = UnreadState::Read;
 +                else if (message.unread == UnreadState::Unread)
@@ -2905,10 +2913,10 @@ index 0000000000000000000000000000000000000000..81f0b038f9948d8e00dd369db73dd5a2
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.h b/src/graphics/PagerFamilyChatView.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..cbaba551e586534a398cc0a162709ee689f02e1e
+index 0000000000000000000000000000000000000000..38b308d1c17335ea1ca8673e0a448063a7f61487
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.h
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,98 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2964,6 +2972,7 @@ index 0000000000000000000000000000000000000000..cbaba551e586534a398cc0a162709ee6
 +    LocationStatus location = LocationStatus::Off;
 +    UnreadState unread = UnreadState::Read;
 +    uint16_t cachedBodyLines = 0;
++    bool visibleForRead = false;
 +};
 +
 +struct Frame {
@@ -3008,10 +3017,10 @@ index 0000000000000000000000000000000000000000..cbaba551e586534a398cc0a162709ee6
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66c6725615
+index 0000000000000000000000000000000000000000..b8e1c1aa30362ee38e187efb555b6ffb7b08988b
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,1030 @@
+@@ -0,0 +1,1025 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -3064,11 +3073,6 @@ index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66
 +enum class Action { Other, Previous, Next, Select, Back, Cancel, Character, EmojiPrompt };
 +enum class Confirmation { None, GoBack, Apply };
 +
-+struct PendingMessagePaint {
-+    uint32_t sender;
-+    uint32_t packetId;
-+};
-+
 +struct View {
 +    Page page = Page::Chat;
 +    Page composeBack = Page::Reply;
@@ -3092,7 +3096,7 @@ index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66
 +    bool layoutPending = false;
 +    bool unread = false;
 +    bool latestChatPainted = false;
-+    std::optional<PendingMessagePaint> pendingMessagePaint;
++    bool readFramePending = false;
 +    bool confirmShown = false;
 +    bool confirmFramePending = false;
 +    uint32_t confirmPressFloor = 0;
@@ -3117,7 +3121,8 @@ index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66
 +bool samplingGps = false;
 +uint32_t composeGeneration = 0;
 +uint32_t activeComposeGeneration = 0;
-+uint32_t lastChatInputGeneration = 0;
++uint32_t arrivalInputGeneration = 0;
++bool chatInputSinceArrival = false;
 +
 +bool isLocationPreparation(Page page)
 +{
@@ -3141,7 +3146,7 @@ index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66
 +{
 +    if (!screenAwake || view.page != Page::Chat || !view.followLatest) {
 +        view.latestChatPainted = false;
-+        view.pendingMessagePaint.reset();
++        view.readFramePending = false;
 +        markPendingUnread();
 +    }
 +    if (!screenAwake || view.page != Page::Compose)
@@ -3190,15 +3195,11 @@ index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66
 +
 +void acknowledgePresentedMessages(bool exposed)
 +{
-+    const auto inputGeneration = PagerFamilyReminder::inputGeneration();
-+    if (inputGeneration == lastChatInputGeneration)
++    if (!exposed || (!chatInputSinceArrival && PagerFamilyReminder::inputGeneration() == arrivalInputGeneration))
 +        return;
-+    lastChatInputGeneration = inputGeneration;
-+    if (exposed) {
-+        for (auto &message : messages) {
-+            if (message.unread == UnreadState::Presented)
-+                message.unread = UnreadState::Read;
-+        }
++    for (auto &message : messages) {
++        if (message.visibleForRead && message.unread == UnreadState::Presented)
++            message.unread = UnreadState::Read;
 +    }
 +}
 +
@@ -3812,10 +3813,8 @@ index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66
 +    if (!hasText(text))
 +        return;
 +    const bool visibleBeforeArrival = isLatestFamilyChatVisible();
-+    if (visibleBeforeArrival)
-+        view.pendingMessagePaint = PendingMessagePaint{packet.from, packet.id};
-+    else
-+        view.pendingMessagePaint.reset();
++    arrivalInputGeneration = PagerFamilyReminder::inputGeneration();
++    chatInputSinceArrival = false;
 +    const auto unread = visibleBeforeArrival ? UnreadState::PendingVisible : UnreadState::Unread;
 +    appendMessage({std::move(text), senderName(packet.from), false, Delivery::None, 0, packet.id, LocationStatus::Off, unread});
 +    PagerFamilyReminder::onAcceptedMessage(packet, visibleBeforeArrival);
@@ -3873,6 +3872,7 @@ index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66
 +        return false;
 +    if (syncChannel() || !channelAvailable())
 +        return true;
++    chatInputSinceArrival = true;
 +    acknowledgePresentedMessages(chatIsExposed());
 +
 +    switch (view.page) {
@@ -3952,8 +3952,11 @@ index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66
 +                                                      : LocationStatus::Off;
 +    const bool fullFrame = x == 0 && y == 0;
 +    const bool trackReadVisibility = fullFrame && chatIsExposed();
-+    if (fullFrame)
-+        acknowledgePresentedMessages(trackReadVisibility);
++    if (fullFrame) {
++        view.readFramePending = trackReadVisibility;
++        for (auto &message : messages)
++            message.visibleForRead = false;
++    }
 +    const PagerFamilyChatView::Frame frame{page,
 +                                         messages,
 +                                         presets,
@@ -3989,14 +3992,6 @@ index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66
 +        markPendingUnread();
 +    view.latestChatPainted = page == Page::Chat && screenAwake && screen && screen->isFamilyFrameActive() &&
 +                             !frame.showStockOverlay && x == 0 && y == 0 && (frame.followLatest || frame.scrollY >= maxScrollY);
-+    if (!view.latestChatPainted) {
-+        view.pendingMessagePaint.reset();
-+    } else if (view.pendingMessagePaint && !messages.empty() && !messages.back().outgoing &&
-+               messages.back().packetId == view.pendingMessagePaint->packetId) {
-+        const auto painted = *view.pendingMessagePaint;
-+        view.pendingMessagePaint.reset();
-+        PagerFamilyReminder::onMessagePainted(painted.sender, painted.packetId);
-+    }
 +    if (page != Page::Compose || !screenAwake || frame.showStockOverlay) {
 +        activeComposeGeneration = 0;
 +    } else if (!activeComposeGeneration) {
@@ -4030,6 +4025,15 @@ index 0000000000000000000000000000000000000000..fb34a46dde6a44f33e8d5f6682998f66
 +
 +void onFramePresented(bool (*capturePendingSelects)())
 +{
++    if (view.readFramePending) {
++        view.readFramePending = false;
++        if (chatIsExposed()) {
++            acknowledgePresentedMessages(true);
++            if (std::none_of(messages.begin(), messages.end(),
++                             [](const auto &message) { return message.unread != UnreadState::Read; }))
++                PagerFamilyReminder::onConversationRead();
++        }
++    }
 +    if (!view.confirmFramePending)
 +        return;
 +    view.confirmFramePending = false;
@@ -7716,10 +7720,10 @@ index d97f864c3e8e9d2fdf53def9d82084c1fe5a240c..6dfe242ec0db25090ecd489422eb5e3f
  
 diff --git a/src/graphics/PagerFamilyReminder.cpp b/src/graphics/PagerFamilyReminder.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..30b6f18ebb7a3eff551795ec464e50a5af58dd88
+index 0000000000000000000000000000000000000000..040f48a5a63a429cb43596e56452997cbafe787d
 --- /dev/null
 +++ b/src/graphics/PagerFamilyReminder.cpp
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,118 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -7754,6 +7758,8 @@ index 0000000000000000000000000000000000000000..30b6f18ebb7a3eff551795ec464e50a5
 +    wheelPress.store(pressId, std::memory_order_release);
 +}
 +
++bool Episode::hasUnprocessedLocalInput() const { return inputGeneration() != inputFloor; }
++
 +bool Episode::hasWheelInputSinceArrival(uint32_t pendingPress) const
 +{
 +    return PagerSelectPress::isAfter(pendingPress, pressFloor) ||
@@ -7764,17 +7770,15 @@ index 0000000000000000000000000000000000000000..30b6f18ebb7a3eff551795ec464e50a5
 +{
 +    if (context.channelGeneration != channelGeneration) {
 +        channelGeneration = context.channelGeneration;
-+        phase = Phase::Idle;
++        clear();
 +        recent = {};
 +        nextRecent = 0;
 +    }
-+    if (!context.enabled || context.localInputGeneration != localInputGeneration ||
-+        (phase != Phase::Idle && hasWheelInputSinceArrival(context.pendingWheelPress)))
-+        phase = Phase::Idle;
-+    localInputGeneration = context.localInputGeneration;
++    if (!context.enabled)
++        clear();
 +}
 +
-+bool Episode::accept(uint32_t now, Context context, uint32_t sender, uint32_t packetId, bool visibleBeforeArrival)
++bool Episode::accept(uint32_t now, Context context, uint32_t sender, uint32_t packetId, bool)
 +{
 +    refresh(context);
 +    const Message message{sender, packetId};
@@ -7786,27 +7790,30 @@ index 0000000000000000000000000000000000000000..30b6f18ebb7a3eff551795ec464e50a5
 +    if (!context.enabled)
 +        return false;
 +
-+    const bool alreadyAlertedThisTick = phase == Phase::Repeated && now == phaseStart;
-+    if (phase == Phase::Idle) {
++    if (!active) {
 +        pressFloor = PagerSelectPress::latest();
-+        phase = Phase::Pending;
++        inputFloor = context.localInputGeneration;
++        active = true;
 +        phaseStart = now;
-+        hasHiddenMessage = false;
-+    } else if (phase == Phase::Pending && now - phaseStart >= REPEAT_DELAY_MS) {
-+        // This arrival sounds the alert already due for the same unread episode.
-+        phase = Phase::Repeated;
++        alertedAtPhaseStart = false;
++    } else if (alertedAtPhaseStart && now == phaseStart) {
++        return false; // The timer already sounded for this episode this tick.
++    } else if (now - phaseStart >= REPEAT_DELAY_MS) {
++        // A fresh arrival can sound the alert that was already due.
 +        phaseStart = now;
++        alertedAtPhaseStart = true;
 +    }
-+    latest = message;
-+    hasHiddenMessage = hasHiddenMessage || !visibleBeforeArrival;
-+    return !alreadyAlertedThisTick;
++    return true;
 +}
 +
-+void Episode::painted(uint32_t sender, uint32_t packetId)
++void Episode::deferForDisplay(uint32_t now)
 +{
-+    // A background wake may paint a previously hidden message.
-+    if (!hasHiddenMessage && latest == Message{sender, packetId})
-+        phase = Phase::Idle;
++    // A control arrived right at the deadline. Let its display update run first.
++    constexpr uint32_t DISPLAY_GRACE_MS = 250;
++    phaseStart = now - REPEAT_DELAY_MS + DISPLAY_GRACE_MS;
++    pressFloor = PagerSelectPress::latest();
++    inputFloor = inputGeneration();
++    alertedAtPhaseStart = false;
 +}
 +
 +int32_t Episode::waitMs(uint32_t now) const
@@ -7822,12 +7829,14 @@ index 0000000000000000000000000000000000000000..30b6f18ebb7a3eff551795ec464e50a5
 +{
 +    refresh(context);
 +    const int32_t wait = waitMs(now);
-+    if (wait)
++    if (wait) {
++        inputFloor = context.localInputGeneration;
 +        return {wait, false};
++    }
 +
-+    phase = Phase::Repeated;
 +    phaseStart = now;
-+    return {INT32_MAX, true};
++    alertedAtPhaseStart = true;
++    return {REPEAT_DELAY_MS, true};
 +}
 +
 +} // namespace graphics::PagerFamilyReminder
@@ -7835,7 +7844,7 @@ index 0000000000000000000000000000000000000000..30b6f18ebb7a3eff551795ec464e50a5
 +#endif
 diff --git a/src/graphics/PagerFamilyReminder.h b/src/graphics/PagerFamilyReminder.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..578b7cc7638442b9de8c6384a11e51e88f79ae08
+index 0000000000000000000000000000000000000000..9dff6acc94a5d319939f5d4d9023367db6013d23
 --- /dev/null
 +++ b/src/graphics/PagerFamilyReminder.h
 @@ -0,0 +1,65 @@
@@ -7855,7 +7864,7 @@ index 0000000000000000000000000000000000000000..578b7cc7638442b9de8c6384a11e51e8
 +void onWheelPress(uint32_t pressId);
 +uint32_t inputGeneration();
 +void onAcceptedMessage(const _meshtastic_MeshPacket &packet, bool visibleBeforeArrival);
-+void onMessagePainted(uint32_t sender, uint32_t packetId);
++void onConversationRead();
 +void onSettingsChanged();
 +
 +struct Context {
@@ -7874,11 +7883,13 @@ index 0000000000000000000000000000000000000000..578b7cc7638442b9de8c6384a11e51e8
 +{
 +  public:
 +    bool accept(uint32_t now, Context context, uint32_t sender, uint32_t packetId, bool visibleBeforeArrival);
-+    void painted(uint32_t sender, uint32_t packetId);
++    void clear() { active = false; }
++    void deferForDisplay(uint32_t now);
 +    void refresh(Context context);
 +    Check check(uint32_t now, Context context);
 +    int32_t waitMs(uint32_t now) const;
-+    bool pending() const { return phase == Phase::Pending; }
++    bool pending() const { return active; }
++    bool hasUnprocessedLocalInput() const;
 +    bool hasWheelInputSinceArrival(uint32_t pendingPress = 0) const;
 +
 +  private:
@@ -7888,15 +7899,13 @@ index 0000000000000000000000000000000000000000..578b7cc7638442b9de8c6384a11e51e8
 +
 +        bool operator==(const Message &other) const { return sender == other.sender && packetId == other.packetId; }
 +    };
-+    enum class Phase { Idle, Pending, Repeated };
 +    static constexpr uint32_t REPEAT_DELAY_MS = 120000;
 +    uint32_t channelGeneration = 0;
-+    uint32_t localInputGeneration = 0;
 +    uint32_t pressFloor = 0;
++    uint32_t inputFloor = 0;
 +    uint32_t phaseStart = 0;
-+    Phase phase = Phase::Idle;
-+    bool hasHiddenMessage = false;
-+    Message latest;
++    bool active = false;
++    bool alertedAtPhaseStart = false;
 +    std::array<Message, 24> recent{};
 +    std::size_t nextRecent = 0;
 +};

@@ -94,11 +94,15 @@ void testSleepingPager()
         assert(!display.on && events.empty() && secsSlept == 0 && drv.starts == 1);
         // If PowerFSM gets CPU first at the deadline it must yield to the alert task.
         lsIdle();
-        assert(timers.size() == 1 && notifications.runOnce() == INT32_MAX && drv.starts == 2);
+        assert(timers.size() == 1 && notifications.runOnce() == REPEAT_MS && drv.starts == 2);
         setupMs = 0;
         lsIdle();
         assert((timers == std::vector<uint32_t>{56750, 63000, 100}) && secsSlept == 120);
-        assert(!display.on && events.empty() && notifications.runOnce() == INT32_MAX && drv.starts == 2);
+        lsIdle();
+        assert((timers == std::vector<uint32_t>{56750, 63000, 100, 56900}) && now == start + 2 * REPEAT_MS);
+        assert(!display.on && events.empty() && notifications.runOnce() == REPEAT_MS && drv.starts == 3);
+        notifications.familyConversationRead();
+        assert(notifications.runOnce() == INT32_MAX);
     }
 
     resetSettings();
@@ -108,6 +112,7 @@ void testSleepingPager()
     now = 63000;
     enter(cancelled);
     reminder::onLocalInput();
+    cancelled.familyConversationRead();
     lsIdle();
     assert((timers == std::vector<uint32_t>{120000, 100}) && secsSlept == 120 && !cancelled.pending());
     assert(cancelled.runOnce() == INT32_MAX && drv.starts == 1);
@@ -145,7 +150,8 @@ void testSleepingPager()
     lsIdle();
     assert(timers.size() == 1 && !display.on && events.empty());
     audio.busy = false;
-    assert(sound.runOnce() == INT32_MAX);
+    assert(sound.runOnce() == REPEAT_MS - i2sPlaybackPollMs);
+    sound.familyConversationRead();
     lsIdle();
     assert((timers == std::vector<uint32_t>{120000, 120000, 100}));
 
@@ -158,5 +164,5 @@ void testSleepingPager()
     setupMs = 4;
     lsIdle();
     assert(timers == std::vector<uint32_t>{1} && now == REPEAT_MS + 3);
-    assert(overdue.runOnce() == INT32_MAX && drv.starts == 2);
+    assert(overdue.runOnce() == REPEAT_MS && drv.starts == 2);
 }

@@ -22,7 +22,7 @@ for method in (
     "familyReminderContext",
     "familyAlertSleepBudgetMs",
     "notifyFamilyMessage",
-    "familyMessagePainted",
+    "familyConversationRead",
     "familyReminderSettingsChanged",
     "playFamilyAlert",
     "setMute",

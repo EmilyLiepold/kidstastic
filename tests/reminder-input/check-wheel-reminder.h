@@ -72,14 +72,15 @@ void checkWheelReminder(RotaryEncoderImpl &wheel)
         // Notify before broker dispatch and, for raw inputs, before the FreeRTOS poll worker.
         timeMs = due;
         const auto queued = eventQueue.size();
-        assert(module.runOnce() == INT32_MAX);
+        const auto wait = module.runOnce();
         const bool repeat = input == Case::TinyPulse || input == Case::Bounce || input == Case::OldQueued ||
                             input == Case::OldHeld || input == Case::OldRelease || input == Case::Radio;
         if (module.repeats != repeat || injected != visible || eventQueue.size() != queued)
             std::cerr << "wheel reminder case " << int(input) << ": repeat=" << module.repeats
                       << ", expected=" << repeat << ", pending=" << wheel.settledPendingPress() << "\n";
         assert(module.repeats == repeat && injected == visible && eventQueue.size() == queued);
-        assert(module.runOnce() == INT32_MAX && module.repeats == repeat);
+        assert(wait == (repeat ? 120000 : 250));
+        assert(module.runOnce() == wait && module.repeats == repeat);
         sample(wheel, due + 1);
     }
     std::cout << "Wheel deadline, queue-before-dispatch, held-before-arrival, settled pending, bounce and sleep ordering passed\n";

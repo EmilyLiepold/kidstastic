@@ -34,16 +34,20 @@ void testBurstAndClockWrap()
     notifications.notifyFamilyMessage({100, 1}, false);
     notifications.notifyFamilyMessage({101, 1}, false);
     assert(drv.starts == 2 && notifications.runOnce() == REPEAT_MS - 20000);
-    notifications.familyMessagePainted(101, 1);
     now = first + REPEAT_MS - 1;
     assert(notifications.runOnce() == 1 && drv.starts == 2);
     now = first + REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && drv.starts == 3);
+    assert(notifications.runOnce() == REPEAT_MS && drv.starts == 3);
     now += 1000;
     notifications.notifyFamilyMessage({100, 2}, false);
-    assert(drv.starts == 4 && !notifications.pending());
+    assert(drv.starts == 4 && notifications.pending());
+    now = first + 2 * REPEAT_MS;
+    assert(notifications.runOnce() == REPEAT_MS && drv.starts == 5);
+    now = first + 3 * REPEAT_MS;
+    assert(notifications.runOnce() == REPEAT_MS && drv.starts == 6);
+    notifications.familyConversationRead();
     now += REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && drv.starts == 4);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 6);
 }
 
 void testReadingAndLocalInput()
@@ -52,25 +56,22 @@ void testReadingAndLocalInput()
     ExternalNotificationModule notifications;
     notifications.notifyFamilyMessage({100, 1}, true);
     notifications.notifyFamilyMessage({100, 2}, true);
-    notifications.familyMessagePainted(100, 1);
-    assert(notifications.pending());
-    notifications.familyMessagePainted(100, 2);
+    notifications.familyConversationRead(); // The UI only sends this after presenting all unread rows.
     assert(!notifications.pending() && notifications.scheduled == INT32_MAX);
     now = REPEAT_MS;
     assert(notifications.runOnce() == INT32_MAX && drv.starts == 2);
 
     notifications.notifyFamilyMessage({100, 3}, false);
-    notifications.notifyFamilyMessage({100, 4}, true);
-    notifications.familyMessagePainted(100, 4);
-    assert(notifications.pending());
     now += 55000;
-    reminder::onLocalInput();
-    assert(notifications.runOnce() == INT32_MAX && drv.starts == 4);
+    reminder::onLocalInput(); // A key in another screen is not a read.
+    assert(notifications.runOnce() == 65000 && drv.starts == 3);
     notifications.notifyFamilyMessage({100, 3}, false);
-    assert(!notifications.pending());
-    notifications.notifyFamilyMessage({100, 5}, false);
+    assert(drv.starts == 3 && notifications.pending());
+    now += 65000;
+    assert(notifications.runOnce() == REPEAT_MS && drv.starts == 4);
+    notifications.familyConversationRead();
     now += REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && drv.starts == 6);
+    assert(notifications.runOnce() == INT32_MAX && drv.starts == 4);
 }
 
 void testMuteOffAndRekey()
@@ -102,8 +103,9 @@ void testMuteOffAndRekey()
     notifications.notifyFamilyMessage({100, 5}, false);
     mode = alerts::Mode::Vibrate;
     now += REPEAT_MS;
-    assert(notifications.runOnce() == INT32_MAX && audio.starts == 1 && drv.starts == 4);
+    assert(notifications.runOnce() == REPEAT_MS && audio.starts == 1 && drv.starts == 4);
 
+    ++now; // A later arrival is separate from the repeat in the preceding tick.
     reminder::onLocalInput();
     notifications.notifyFamilyMessage({100, 6}, false);
     ++scope;
@@ -173,7 +175,7 @@ void testActiveSoundAndSettings()
     assert(notifications.runOnce() == REPEAT_MS && audio.stops == 4);
     now += REPEAT_MS;
     mode = alerts::Mode::Vibrate;
-    assert(notifications.runOnce() == INT32_MAX && drv.starts == 1);
+    assert(notifications.runOnce() == REPEAT_MS && drv.starts == 1);
 }
 
 void testDeadlineCollision()
@@ -185,9 +187,9 @@ void testDeadlineCollision()
         notifications.notifyFamilyMessage({100, 1}, false);
         now += REPEAT_MS;
         if (timerFirst)
-            assert(notifications.runOnce() == INT32_MAX);
+            assert(notifications.runOnce() == REPEAT_MS);
         notifications.notifyFamilyMessage({101, 2}, false);
-        assert(notifications.runOnce() == INT32_MAX && !notifications.pending());
+        assert(notifications.runOnce() == REPEAT_MS && notifications.pending());
         assert(drv.starts == 2); // initial, then one vibration at the shared deadline
         ++now;
         notifications.notifyFamilyMessage({101, 3}, false);
@@ -202,7 +204,7 @@ void testDeadlineCollision()
     notifications.notifyFamilyMessage({100, 2}, false);
     assert(notifications.runOnce() == 1);
     ++now;
-    assert(notifications.runOnce() == i2sPlaybackPollMs && audio.starts == 1 && !notifications.pending());
+    assert(notifications.runOnce() == i2sPlaybackPollMs && audio.starts == 1 && notifications.pending());
     mode = alerts::Mode::Off;
     assert(notifications.runOnce() == INT32_MAX && audio.stops == 1);
 }

@@ -66,7 +66,7 @@ void checkReminderWakeOrder(Events &raw)
         }
         nowMs = start + 120000;
         // Match real task order. No keyboard poll happened between waking and this deadline.
-        assert(module.runOnce() == INT32_MAX);
+        assert(module.runOnce() == (hasKey ? 250 : 120000));
         assert(module.repeats == (hasKey ? 0u : 1u));
         assert(graphics::PagerFamilyReminder::inputGeneration() == generation + hasKey);
         assert(raw.received.empty());
@@ -80,7 +80,7 @@ void checkReminderWakeOrder(Events &raw)
         else
             assert(raw.received.empty());
         const auto after = Wire.countReads;
-        assert(module.runOnce() == INT32_MAX && Wire.countReads == after);
+        assert(module.runOnce() == (hasKey ? 249 : 119999) && Wire.countReads == after);
         assert(module.repeats == (hasKey ? 0u : 1u));
     }
     std::cout << "Reminder deadline after GPIO wake, real queued keyboard input and failed/empty FIFO passed\n";

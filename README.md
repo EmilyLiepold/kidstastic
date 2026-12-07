@@ -26,6 +26,8 @@ bash tests/pager-panel/st7796.sh /path/to/candidate --trace < panel.raw
 
 ## Kidstastic setup
 
+For a realistic two-day runtime check, see the [battery test guide](docs/battery-test.md).
+
 A two-way neighborhood pager for families. This independent Meshtastic firmware overlay gives the **LilyGO T-LoRa Pager** one simple chat called **Family**. An adult can use a regular Meshtastic app paired to a second radio. They don't need another Pager.
 
 **Start here:** [Open the browser updater](https://espressif.github.io/esp-launchpad/?flashConfigURL=https%3A%2F%2Fgithub.com%2FEmilyLiepold%2Fkidstastic%2Freleases%2Flatest%2Fdownload%2Flaunchpad.toml&crossDomain=true) · [What you'll need](#what-youll-need) · [Set up the Family chat](#set-up-the-family-chat)
@@ -63,7 +65,7 @@ The updater follows the [latest published release](https://github.com/EmilyLiepo
 
 ## Unread message reminder
 
-An unread Family conversation can alert once more after two minutes. A real key press or wheel action dismisses the pending reminder. Messages that arrive while the latest chat is already visible clear the reminder once they are drawn. The repeat uses the current Sound or Vibrate setting and respects both mute and Off.
+Unread Family messages remind you every two minutes until you view them in Family chat. A key or wheel action away from the chat does not clear the reminder. A message that arrives in the already-visible chat is marked read when its first line is displayed. Reminders use the current Sound or Vibrate setting and respect mute and Off.
 
 ## Emoji in Family messages
 
