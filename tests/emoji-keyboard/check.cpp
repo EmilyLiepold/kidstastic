@@ -82,8 +82,6 @@ struct {
     struct { bool enabled = true; } external_notification;
 } moduleConfig;
 InputBroker::InputBroker() = default;
-InputBroker broker;
-InputBroker *inputBroker = &broker;
 #include "broker.inc"
 
 uint32_t millis() { return nowMs; }
@@ -147,6 +145,10 @@ constexpr uint8_t backspace = 30;
 constexpr uint8_t down(uint8_t key) { return key | 0x80; }
 
 static Keyboard keyboard;
+
+// The broker unregisters from its sources on destruction. Its keyboard source must outlive it.
+InputBroker broker;
+InputBroker *inputBroker = &broker;
 
 int32_t poll(uint32_t time, std::initializer_list<uint8_t> raw = {})
 {
