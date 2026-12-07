@@ -12,6 +12,7 @@ namespace Home = graphics::PagerFamilyHomeStore;
 using Blob = std::vector<uint8_t>;
 static bool hasHomeNamespace;
 static bool otherPreference = true;
+static bool failRead;
 static bool failWriteOpen;
 static bool failSet;
 static bool failCommit;
@@ -19,7 +20,7 @@ static bool failErase;
 static bool failFullErase;
 static bool openHandle;
 static nvs_open_mode_t openMode;
-static unsigned writeOpens, commits, fullErases, prefsRemovals;
+static unsigned readOpens, reads, writeOpens, commits, fullErases, prefsRemovals;
 static std::optional<Blob> storedBlob;
 static std::optional<Blob> pendingBlob;
 static bool pendingErase;
@@ -27,8 +28,11 @@ static bool pendingErase;
 esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *handle)
 {
     assert(std::string_view(name) == "pager-home" && !openHandle);
-    if (mode == NVS_READONLY && !hasHomeNamespace)
-        return ESP_ERR_NVS_NOT_FOUND;
+    if (mode == NVS_READONLY) {
+        ++readOpens;
+        if (!hasHomeNamespace)
+            return ESP_ERR_NVS_NOT_FOUND;
+    }
     if (mode == NVS_READWRITE) {
         ++writeOpens;
         if (failWriteOpen)
@@ -49,6 +53,9 @@ static void checkKey(nvs_handle_t handle, const char *key)
 esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, std::size_t *size)
 {
     checkKey(handle, key);
+    ++reads;
+    if (failRead)
+        return ESP_FAIL;
     if (!storedBlob)
         return ESP_ERR_NVS_NOT_FOUND;
     if (*size < storedBlob->size())
@@ -126,8 +133,15 @@ static const struct {
     void clear() const {}
 } *transmitHistory = nullptr;
 
+namespace graphics::PagerFamilyHistoryStore
+{
+unsigned suspends = 0;
+void suspendForFactoryReset() { ++suspends; }
+}
+
 static void rmDir(const char *path)
 {
+    assert(graphics::PagerFamilyHistoryStore::suspends == 1);
     assert(std::string_view(path) == "/prefs");
     ++prefsRemovals;
 }
@@ -165,7 +179,9 @@ static void expectAbsent()
 static void checkStore()
 {
     expectAbsent();
-    assert(Home::clear() && writeOpens == 0 && commits == 0);
+    expectAbsent();
+    assert(readOpens == 1 && reads == 0);
+    assert(Home::clear() && readOpens == 2 && writeOpens == 0 && commits == 0);
     assert(!Home::write({900000001, 0}) && !Home::write({-900000001, 0}));
     assert(!Home::write({0, 1800000001}) && !Home::write({0, -1800000001}));
     assert(writeOpens == 0 && commits == 0);
@@ -173,6 +189,7 @@ static void checkStore()
     const Home::Coordinates zero{0, 0};
     assert(Home::write(zero) && storedBlob->size() == 12 && commits == 1);
     expectRead(zero);
+    assert(reads == 0);
     const Home::Coordinates boundary{-900000000, 1800000000};
     assert(Home::write(boundary) && commits == 2);
     expectRead(boundary);
@@ -186,26 +203,46 @@ static void checkStore()
     failCommit = true;
     assert(!Home::write(zero) && !Home::clear() && commits == 4);
     failCommit = false;
+    failRead = true;
+    expectAbsent();
+    assert(reads == 1);
+    failRead = false;
     expectRead(boundary);
+    expectRead(boundary);
+    assert(reads == 2);
 
-    const auto valid = *storedBlob;
-    storedBlob->resize(8);
-    expectAbsent();
-    *storedBlob = valid;
-    storedBlob->resize(13);
-    expectAbsent();
-    *storedBlob = valid;
-    (*storedBlob)[0] ^= 0xff;
-    expectAbsent();
-    *storedBlob = valid;
-    const int32_t invalid = 900000001;
-    std::memcpy(storedBlob->data() + sizeof(uint32_t), &invalid, sizeof(invalid));
-    expectAbsent();
     assert(Home::clear() && commits == 5);
     expectAbsent();
+    assert(reads == 2);
     assert(Home::clear() && commits == 5 && otherPreference && fullErases == 0);
     assert(Home::write(zero));
     expectRead(zero);
+}
+
+static void checkCorruptAtStartup(std::string_view scenario)
+{
+    constexpr uint32_t format = 0x314d4f48;
+    const Home::Coordinates coordinates{scenario == "corrupt-coordinate" ? 900000001 : 7, -19};
+    hasHomeNamespace = true;
+    storedBlob.emplace(sizeof(format) + sizeof(coordinates));
+    std::memcpy(storedBlob->data(), &format, sizeof(format));
+    std::memcpy(storedBlob->data() + sizeof(format), &coordinates, sizeof(coordinates));
+    if (scenario == "corrupt-short")
+        storedBlob->resize(8);
+    else if (scenario == "corrupt-long")
+        storedBlob->resize(13);
+    else if (scenario == "corrupt-format")
+        (*storedBlob)[0] ^= 0xff;
+
+    expectAbsent();
+    expectAbsent();
+    assert(reads == 1);
+    assert(Home::clear() && !storedBlob);
+    expectAbsent();
+    assert(reads == 1);
+    assert(Home::write({0, 0}));
+    expectRead({0, 0});
+    assert(reads == 1);
 }
 
 static void checkReset(std::string_view scenario)
@@ -222,6 +259,7 @@ static void checkReset(std::string_view scenario)
     assert(node.factoryReset(full) == expectedSuccess);
     assert(fullErases == (full ? 1u : 0u));
     assert(prefsRemovals == (full || expectedSuccess ? 1u : 0u));
+    assert(graphics::PagerFamilyHistoryStore::suspends == prefsRemovals);
     assert(node.saved == (prefsRemovals == 1));
     assert(otherPreference == (!full || failFullErase));
     assert(storedBlob.has_value() == !expectedSuccess);
@@ -237,6 +275,8 @@ int main(int argc, char *argv[])
     const std::string_view scenario = argv[1];
     if (scenario == "store")
         checkStore();
+    else if (scenario.substr(0, 8) == "corrupt-")
+        checkCorruptAtStartup(scenario);
     else
         checkReset(scenario);
     std::cout << "Home storage " << scenario << " passed\n";

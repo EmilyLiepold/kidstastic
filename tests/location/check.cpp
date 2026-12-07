@@ -1,5 +1,6 @@
 #include "gps/GPS.h"
 #include "graphics/PagerFamilyLocation.h"
+#include "graphics/PagerFamilyHistoryStore.h"
 #include "graphics/PagerFamilyLocationData.h"
 #include "graphics/PagerFamilyStockPosition.h"
 #include "mesh/Channels.h"
@@ -16,6 +17,7 @@
 
 namespace location = graphics::PagerFamilyLocation;
 namespace data = graphics::PagerFamilyLocationData;
+namespace history = graphics::PagerFamilyHistoryStore;
 namespace stock = graphics::PagerFamilyStockPosition;
 using location::ShareStatus;
 
@@ -27,6 +29,32 @@ constexpr uint32_t UTC = 1800000000;
 meshtastic_LocalConfig config{};
 meshtastic_User owner{};
 Channels channels;
+bool historyEnabled = false;
+unsigned historyWrites = 0;
+CryptoKey storedHistoryKey{};
+history::Bytes storedHistory;
+
+bool history::load(Record type, Bytes &bytes)
+{
+    assert(type == Record::Locations);
+    const auto &key = channels.effectiveKeys.at(FAMILY);
+    if (!historyEnabled || storedHistory.empty() || key.length != storedHistoryKey.length ||
+        std::memcmp(key.bytes, storedHistoryKey.bytes, key.length))
+        return false;
+    bytes = storedHistory;
+    return true;
+}
+
+bool history::save(Record type, const Bytes &bytes)
+{
+    assert(type == Record::Locations);
+    if (!historyEnabled)
+        return false;
+    ++historyWrites;
+    storedHistory = bytes;
+    storedHistoryKey = channels.effectiveKeys.at(FAMILY);
+    return true;
+}
 PacketPool packetPool;
 Router radio;
 Router *router = &radio;
@@ -41,29 +69,28 @@ uint32_t fixAgeMs = 1750;
 bool tracking = false;
 void (*duringFix)() = nullptr;
 
-FamilyGpsAvailability getFamilyGpsAvailability(uint32_t *ageMs)
-{
-    if (ageMs)
-        *ageMs = gpsEnabled && (haveFix || staleFix) ? fixAgeMs : UINT32_MAX;
-    if (!gpsEnabled)
-        return FamilyGpsAvailability::Disabled;
-    return haveFix ? FamilyGpsAvailability::Ready : FamilyGpsAvailability::Searching;
-}
-
-bool getFamilyGpsFix(int32_t &latitude, int32_t &longitude, uint32_t &utc, bool *stale)
+FamilyGpsSnapshot getFamilyGpsSnapshot()
 {
     if (duringFix)
         duringFix();
-    if (stale)
-        *stale = staleFix;
-    if (!haveFix || !gpsEnabled)
-        return false;
-    latitude = gpsFix.latitudeI;
-    longitude = gpsFix.longitudeI;
-    utc = gpsFix.sampleUtc;
-    return true;
+    FamilyGpsSnapshot sample;
+    sample.nowUtc = gpsUtc;
+    if (!gpsEnabled)
+        return sample;
+    sample.ageMs = haveFix || staleFix ? fixAgeMs : UINT32_MAX;
+    sample.availability = haveFix ? FamilyGpsAvailability::Ready : FamilyGpsAvailability::Searching;
+    sample.stale = staleFix;
+    if (haveFix) {
+        sample.latitudeI = gpsFix.latitudeI;
+        sample.longitudeI = gpsFix.longitudeI;
+        sample.sampleUtc = gpsFix.sampleUtc;
+    }
+    return sample;
 }
 
+// Deliberately leave the fake share snapshot able to report Ready beyond the limit:
+// preview/send must enforce the age in addition to trusting availability.
+FamilyGpsSnapshot getFamilyGpsShareSnapshot() { return getFamilyGpsSnapshot(); }
 uint32_t getFamilyGpsTime() { return gpsUtc; }
 void setFamilyGpsTracking(bool value) { tracking = value; }
 int64_t esp_timer_get_time() { return timerUs; }
@@ -211,7 +238,7 @@ meshtastic_MeshPacket checkSend(const CryptoKey &key)
     uint64_t scope = location::shareScope(FAMILY);
     uint32_t age = 0;
     assert(scope && location::preview(FAMILY, &age) == ShareStatus::Ready && age == fixAgeMs);
-    assert(location::receiveStatus() == location::ReceiveStatus::Waiting);
+    assert(location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::Waiting);
     assert(location::preview(OTHER, &age) == ShareStatus::Blocked && age == UINT32_MAX);
     gpsEnabled = false;
     assert(location::preview(FAMILY, &age) == ShareStatus::GpsDisabled && age == UINT32_MAX);
@@ -241,6 +268,15 @@ meshtastic_MeshPacket checkSend(const CryptoKey &key)
     bind(42, key);
     assert(location::shareAfterText(FAMILY, scope, 42) == ShareStatus::Stale);
     gpsUtc = UTC;
+
+    const auto originalAge = fixAgeMs;
+    gpsUtc = UTC + 120;
+    fixAgeMs = 120001;
+    bind(420, key);
+    assert(location::preview(FAMILY, &age) == ShareStatus::Stale && age == 120001);
+    assert(location::shareAfterText(FAMILY, scope, 420) == ShareStatus::Stale);
+    gpsUtc = UTC;
+    fixAgeMs = originalAge;
 
     bind(43, key);
     router = nullptr;
@@ -283,8 +319,13 @@ meshtastic_MeshPacket checkSend(const CryptoKey &key)
     bind(50, key);
     assert(location::shareAfterText(FAMILY, scope + 1, 50) == ShareStatus::Blocked);
     assert(location::shareAfterText(FAMILY, scope, 51) == ShareStatus::Blocked);
+    fixAgeMs = 120000;
+    gpsUtc = UTC + 120;
+    assert(location::preview(FAMILY, &age) == ShareStatus::Ready && age == 120000);
     assert(location::shareAfterText(FAMILY, scope, 50) == ShareStatus::Queued);
     assert(location::shareAfterText(FAMILY, scope, 50) == ShareStatus::Blocked);
+    gpsUtc = UTC;
+    fixAgeMs = originalAge;
     assert(radio.sent.size() == 1 && radio.authorized);
     const auto packet = radio.sent.front();
     assert(packet.channel == FAMILY && packet.to == NODENUM_BROADCAST && packet.from == LOCAL_NODE);
@@ -433,13 +474,30 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     other.via_mqtt = true;
     location::receive(other);
     gpsUtc = 0;
-    assert(!location::receiveTimeReady());
+    assert(!location::listWindow(nullptr, 0, 0).timeReady);
     location::receive(packet);
     assert(memberCount() == 0);
-    assert(location::receiveStatus() == location::ReceiveStatus::TimeRequired);
+    const auto pending = location::listWindow(nullptr, 0, 10);
+    assert(pending.total == 0 && pending.offset == 0 && pending.count == 0 && !pending.ownFresh);
+    assert(location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::TimeRequired);
     gpsUtc = UTC;
-    assert(location::receiveTimeReady());
+    assert(location::listWindow(nullptr, 0, 0).timeReady);
     assert(memberCount() == 1); // The already-received report is usable once trusted UTC returns.
+    resetChannels(privateFixture(90));
+    resetChannels(key);
+
+    // This is the actual stock Position encoded in checkSend from a two-minute-old fix.
+    gpsUtc = UTC + 120;
+    location::receive(packet);
+    std::array<location::FamilyMember, 1> olderReport{};
+    bool localFixFresh = false;
+    assert(location::list(olderReport.data(), olderReport.size(), localFixFresh) == 1);
+    assert(olderReport[0].sender == packet.from && olderReport[0].reportAgeSeconds == 0 &&
+           olderReport[0].ageSeconds == 120);
+    timerUs += 4000000;
+    assert(location::list(olderReport.data(), olderReport.size(), localFixFresh) == 1 && olderReport[0].ageSeconds == 124);
+    timerUs -= 4000000;
+    gpsUtc = UTC;
     resetChannels(privateFixture(90));
     resetChannels(key);
 
@@ -459,11 +517,11 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     phone.timestamp = UTC - 3601;
     encodePhone();
     location::receive(packet);
-    assert(memberCount() == 0 && location::receiveStatus() == location::ReceiveStatus::TimestampRejected);
+    assert(memberCount() == 0 && location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::TimestampRejected);
     phone.has_latitude_i = false;
     encodePhone();
     location::receive(packet);
-    assert(memberCount() == 0 && location::receiveStatus() == location::ReceiveStatus::MissingFix);
+    assert(memberCount() == 0 && location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::MissingFix);
     phone.has_latitude_i = true;
 
     phone.timestamp = 0;
@@ -499,11 +557,14 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     assert(members[0].ageSeconds == UINT32_MAX && members[0].hasDistance && members[0].stale);
 
     const auto lastReportDistance = members[0].distanceMeters;
+    const auto lastUntimedPacket = packet;
     phone.timestamp = UTC - 3;
     phone.latitude_i -= 100000;
     encodePhone();
     location::receive(packet);
     timerUs += 600000000;
+    // A second copy of this report can outlive the router's finite duplicate history.
+    location::receive(lastUntimedPacket);
     assert(location::list(members.data(), members.size(), ownFresh) == 1);
     assert(members[0].ageSeconds == UINT32_MAX && members[0].reportAgeSeconds == 600 && members[0].stale);
     assert(members[0].hasDistance && members[0].distanceMeters == lastReportDistance);
@@ -511,10 +572,20 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     assert(location::list(members.data(), members.size(), ownFresh) == 1 && !ownFresh);
     assert(members[0].reportAgeSeconds == 600 && !members[0].hasDistance);
     haveFix = true;
+    phone.timestamp = UTC;
+    encodePhone();
+    location::receive(packet);
+    location::receive(lastUntimedPacket);
+    assert(location::list(members.data(), members.size(), ownFresh) == 1 && members[0].ageSeconds == 0);
+    auto newUntimedPacket = lastUntimedPacket;
+    newUntimedPacket.id = ++packet.id;
+    location::receive(newUntimedPacket);
+    assert(location::list(members.data(), members.size(), ownFresh) == 1 && members[0].ageSeconds == UINT32_MAX &&
+           members[0].reportAgeSeconds == 0);
     resetChannels(privateFixture(90));
     resetChannels(key);
     assert(memberCount() == 0);
-    assert(location::receiveStatus() == location::ReceiveStatus::Waiting);
+    assert(location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::Waiting);
 }
 
 void checkUnsafeChannels(const meshtastic_MeshPacket &peer, const CryptoKey &key)
@@ -562,7 +633,7 @@ void checkUnsafeChannels(const meshtastic_MeshPacket &peer, const CryptoKey &key
     resetChannels(key);
     channels.slots[FAMILY].settings.uplink_enabled = true;
     blocked();
-    assert(location::receiveStatus() == location::ReceiveStatus::Blocked);
+    assert(location::listWindow(nullptr, 0, 0).receiveStatus == location::ReceiveStatus::Blocked);
     channels.slots[FAMILY].settings.uplink_enabled = false;
     channels.slots[FAMILY].settings.downlink_enabled = true;
     blocked();
@@ -580,6 +651,116 @@ void checkUnsafeChannels(const meshtastic_MeshPacket &peer, const CryptoKey &key
     assert(location::shareScope(FAMILY) == 0);
 }
 
+void checkLocationWindows(meshtastic_MeshPacket packet, const CryptoKey &key)
+{
+    resetChannels(privateFixture(90));
+    resetChannels(key);
+    for (size_t i = 0; i < data::MAX_LOCATIONS; ++i) {
+        packet.from = 1000 + i;
+        ++packet.id;
+        tagPeer(packet, key);
+        location::receive(packet);
+    }
+    const auto previousFix = gpsFix;
+    gpsFix.longitudeI += 10000;
+    std::array<location::FamilyMember, data::MAX_LOCATIONS> full{};
+    std::array<location::FamilyMember, 3> visible{};
+    bool ownFresh = false;
+    assert(location::list(full.data(), full.size(), ownFresh) == full.size() && ownFresh);
+    assert(location::list(visible.data(), 2, ownFresh) == 2 && ownFresh && visible[0].sender == full[0].sender &&
+           visible[1].sender == full[1].sender);
+
+    const auto check = [&](size_t capacity, size_t requested, size_t expectedOffset) {
+        const auto window = location::listWindow(visible.data(), capacity, requested);
+        assert(window.total == full.size() && window.count == capacity && window.offset == expectedOffset && window.ownFresh);
+        for (size_t i = 0; i < window.count; ++i) {
+            const auto &expected = full[expectedOffset + i];
+            const auto &member = visible[i];
+            assert(member.sender == expected.sender && member.ageSeconds == expected.ageSeconds && member.stale == expected.stale);
+            assert(member.hasDistance && expected.hasDistance && member.distanceMeters == expected.distanceMeters);
+            assert(std::strcmp(member.direction, expected.direction) == 0 && member.reportAgeSeconds == expected.reportAgeSeconds);
+        }
+    };
+    check(3, 0, 0);
+    check(3, 4, 4);
+    check(3, SIZE_MAX, full.size() - 3);
+    check(2, SIZE_MAX, full.size() - 2);
+
+    install(FAMILY, "Family", privateFixture(91));
+    const auto replaced = location::listWindow(visible.data(), 2, SIZE_MAX);
+    assert(replaced.total == 0 && replaced.offset == 0 && replaced.count == 0);
+    gpsFix = previousFix;
+}
+
+void checkHistoryReboot(meshtastic_MeshPacket packet, const CryptoKey &key)
+{
+    historyEnabled = true;
+    resetChannels(privateFixture(99));
+    resetChannels(key);
+    assert(memberCount() == 0);
+    auto untimed = packet;
+    packet.from = 88;
+    packet.id = 6000;
+    gpsUtc = UTC + 60;
+    location::receive(packet);
+    assert(memberCount() == 1 && historyWrites == 1);
+    location::receive(packet);
+    assert(historyWrites == 1); // Replays and unrelated channels do not write flash.
+    untimed.channel = OTHER;
+    location::receive(untimed);
+    assert(historyWrites == 1);
+    untimed.channel = FAMILY;
+    untimed.from = 89;
+    untimed.id = 6001;
+    meshtastic_Position fix = meshtastic_Position_init_zero;
+    fix.has_latitude_i = fix.has_longitude_i = true;
+    fix.latitude_i = 100000;
+    fix.longitude_i = 200000;
+    fix.location_source = meshtastic_Position_LocSource_LOC_EXTERNAL;
+    auto stream = pb_ostream_from_buffer(untimed.decoded.payload.bytes, sizeof(untimed.decoded.payload.bytes));
+    assert(pb_encode(&stream, &meshtastic_Position_msg, &fix));
+    untimed.decoded.payload.size = stream.bytes_written;
+    location::receive(untimed);
+    assert(memberCount() == 2 && historyWrites == 2 && storedHistory.size() <= 300);
+
+    const auto oldClock = timerUs;
+    timerUs = 1000;
+    gpsUtc = 0;
+    resetChannels(privateFixture(99)); // Another Family key cannot load the saved file.
+    assert(memberCount() == 0);
+    resetChannels(key); // Recreate the cache from storage with a reset monotonic clock.
+    assert(memberCount() == 2 && historyWrites == 2);
+    std::array<location::FamilyMember, 2> rows{};
+    bool ownFresh = false;
+    assert(location::list(rows.data(), rows.size(), ownFresh) == rows.size() && !ownFresh);
+    for (const auto &row : rows)
+        assert(row.ageSeconds == UINT32_MAX && row.reportAgeSeconds == UINT32_MAX && row.stale);
+    assert(rows[0].sender == packet.from && rows[1].sender == untimed.from);
+
+    gpsUtc = UTC + 400;
+    assert(location::list(rows.data(), rows.size(), ownFresh) == rows.size());
+    assert(rows[0].ageSeconds == 400 && rows[0].stale && rows[0].reportAgeSeconds == UINT32_MAX);
+    assert(rows[1].ageSeconds == UINT32_MAX && rows[1].reportAgeSeconds == UINT32_MAX && rows[1].stale);
+    location::receive(packet);
+    location::receive(untimed);
+    assert(historyWrites == 2);
+    auto later = packet;
+    assert(stock::encode({250000, 50000, UTC + 395}, later));
+    ++later.id;
+    location::receive(later);
+    assert(historyWrites == 3);
+    assert(location::list(rows.data(), rows.size(), ownFresh) == rows.size());
+    assert(rows[0].ageSeconds == 5 && rows[0].reportAgeSeconds == 0 && !rows[0].stale);
+
+    storedHistory.clear(); // Factory reset removes the files in /prefs.
+    resetChannels(privateFixture(99));
+    resetChannels(key);
+    assert(memberCount() == 0);
+    historyEnabled = false;
+    gpsUtc = UTC;
+    timerUs = oldClock;
+}
+
 int main()
 {
     const auto key = privateFixture(20);
@@ -591,5 +772,7 @@ int main()
     checkStockReceive(sent, key);
     const auto peer = checkReceive(sent, key);
     checkUnsafeChannels(peer, key);
-    std::cout << "Family location backend send binding, stock fixes, legacy authentication, and channel privacy checks passed\n";
+    checkLocationWindows(peer, key);
+    checkHistoryReboot(sent, key);
+    std::cout << "Family location send/receive privacy and reboot/rekey history checks passed\n";
 }

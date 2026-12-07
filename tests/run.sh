@@ -51,6 +51,13 @@ fi
 
 bash "$tests/emoji-catalog/run.sh" "$firmware"
 bash "$tests/emoji-keyboard/run.sh" "$firmware"
+bash "$tests/pager-refresh/run.sh" "$firmware"
+bash "$tests/pager-mono/run.sh" "$firmware"
+bash "$tests/pager-panel/run.sh" "$firmware"
+bash "$tests/pager-panel/st7796.sh" "$firmware"
+bash "$tests/pager-audio/run.sh" "$firmware"
+bash "$tests/node-db/run.sh" "$firmware"
+bash "$tests/message-store/run.sh" "$firmware"
 bash "$tests/reminder-input/run.sh" "$firmware"
 
 proto_flags=(-I "$source" -I "$source/mesh/generated" -I "$dependencies/Nanopb")
@@ -58,9 +65,17 @@ proto_flags=(-I "$source" -I "$source/mesh/generated" -I "$dependencies/Nanopb")
     "$source/graphics/PagerFamilyChannel.cpp" "$tests/channel/check.cpp" -o channel
 ./channel
 
+"$cxx" "${flags[@]}" -I "$tests/family-history-store/include" "${proto_flags[@]}" \
+    "$source/graphics/PagerFamilyHistoryStore.cpp" "$tests/family-history-store/check.cpp" -o history-store
+./history-store
+
 "$cxx" "${flags[@]}" -I "$source" \
     "$source/graphics/PagerFamilyLocationData.cpp" "$tests/location-data/check.cpp" -o location-data
 ./location-data
+
+"$cxx" "${flags[@]}" -I "$source" "$source/graphics/PagerFamilyLocationData.cpp" "$tests/brightness/check.cpp" -o brightness
+./brightness
+bash "$tests/pager-backlight/run.sh" "$firmware"
 
 "$cxx" "${flags[@]}" -I "$tests/home/include" -I "$tests/alerts/include" -I "$source" \
     "$source/graphics/PagerFamilyHome.cpp" "$source/graphics/PagerFamilyLocationData.cpp" "$tests/home/check.cpp" -o home
@@ -80,11 +95,13 @@ nanopb_code=("$dependencies/Nanopb"/pb_{common,decode,encode}.c)
 ./location
 
 bash "$tests/position-isolation/run.sh" "$firmware"
+python3 "$tests/pager-gps-reset/check.py" "$firmware"
 "$cxx" "${flags[@]}" -I "$tests/alerts/include" "${proto_flags[@]}" \
     "$source/graphics/PagerFamilyAlerts.cpp" "$tests/alerts/check.cpp" -o alerts
 ./alerts
 
 python3 "$tests/reminder/extract.py" "$source/modules/ExternalNotificationModule.cpp" > reminder-methods.inc
+python3 "$tests/reminder/extract-sleep.py" "$source" > reminder-sleep.inc
 "$cxx" "${flags[@]}" -I "$scratch" -I "$tests/alerts/include" -I "$source" \
     "$source/graphics/PagerFamilyReminder.cpp" "$tests/reminder/check.cpp" -o reminder
 ./reminder
@@ -100,7 +117,7 @@ python3 "$tests/radio-result/extract.py" "$firmware" > radio-methods.inc
 notification_source="$source/modules/ExternalNotificationModule.cpp"
 tone="$(sed -n 's/.*familyRingtone\[\] = "\([^"]*\)";/\1/p' "$notification_source")"
 test -n "$tone"
-sed -n '/^void ExternalNotificationModule::playFamilyAlert()$/,/^}$/p' "$notification_source" > family-alert-output.inc
+sed -n '/^void ExternalNotificationModule::playFamilyAlert(.*)$/,/^}$/p' "$notification_source" > family-alert-output.inc
 test -s family-alert-output.inc
 "$cxx" "${flags[@]}" -I "$scratch" -I "$tests/alerts/include" -I "$audio" "-DFAMILY_TONE=\"$tone\"" \
     "$audio/AudioGeneratorRTTTL.cpp" "$tests/alerts/check-tone.cpp" -o tone

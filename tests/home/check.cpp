@@ -25,23 +25,12 @@ std::optional<Store::Coordinates> saved;
 
 } // namespace
 
-FamilyGpsAvailability getFamilyGpsAvailability(uint32_t *ageMs)
+FamilyGpsSnapshot getFamilyGpsSnapshot()
 {
-    return gpsFix.availability(nowMs, enabled, ageMs);
-}
-
-bool getFamilyGpsFix(int32_t &latitudeI, int32_t &longitudeI, uint32_t &unixTime, bool *stale)
-{
-    if (!gpsFix.get(nowMs, enabled, latitudeI, longitudeI, unixTime, stale))
-        return false;
+    auto sample = gpsFix.snapshot(nowMs, enabled);
     if (invalidSample)
-        latitudeI = 900000001;
-    return true;
-}
-
-uint32_t getFamilyGpsTime()
-{
-    return gpsFix.time(nowMs);
+        sample.latitudeI = 900000001;
+    return sample;
 }
 
 bool Store::read(Coordinates &coordinates)
@@ -99,7 +88,10 @@ int main()
     assert(status.hasDistance && !status.nearby && status.distanceMeters == 33);
     assert(std::strcmp(status.direction, "S") == 0);
 
-    nowMs += FamilyGpsFix::MAX_AGE_MS + 1;
+    nowMs += FamilyGpsFix::MAX_AGE_MS;
+    const auto frameSample = getFamilyGpsSnapshot();
+    ++nowMs;
+    assert(Home::view(frameSample).hasDistance);
     status = Home::view();
     assert(status.saved && status.fix == Home::Fix::Stale && !status.hasDistance && !*status.direction);
     assert(Home::saveCurrent() == Home::SaveResult::Stale && writes == 1);

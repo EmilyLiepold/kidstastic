@@ -8,6 +8,7 @@
 #define LOG_WARN(...)
 
 inline struct {
+    struct { bool enabled = true; } external_notification;
     struct {
         bool updown1_enabled = true;
         uint8_t inputbroker_pin_a = 40;

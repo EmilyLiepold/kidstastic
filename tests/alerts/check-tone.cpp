@@ -75,10 +75,11 @@ struct HapticDriver {
 struct Speaker {
     std::string_view tone;
     unsigned starts = 0;
+    void stop() {}
 
-    void beginRttl(const void *data, uint32_t length)
+    void beginRttl(const char *data)
     {
-        tone = {static_cast<const char *>(data), length};
+        tone = data;
         ++starts;
     }
 };
@@ -90,10 +91,11 @@ constexpr char familyRingtone[] = FAMILY_TONE;
 class ExternalNotificationModule
 {
   public:
-    void playFamilyAlert();
+    void playFamilyAlert(uint32_t generation);
 
   private:
     bool familySoundPlaying = false;
+    uint32_t familySoundGeneration = 0;
 };
 
 #include "family-alert-output.inc"
@@ -106,26 +108,26 @@ void checkFamilyOutputs()
     ExternalNotificationModule notifications;
     Speaker speaker;
     audioThread = &speaker;
-    notifications.playFamilyAlert();
+    notifications.playFamilyAlert(17);
     assert(drv.waveformWrites == 0 && drv.starts == 0 && speaker.starts == 0);
 
     mode = Mode::Vibrate;
-    notifications.playFamilyAlert();
+    notifications.playFamilyAlert(17);
     assert(drv.waveformWrites == 2 && drv.waveform[0] == 14 && drv.waveform[1] == 0 && drv.starts == 1);
     assert(speaker.starts == 0);
 
     mode = Mode::Sound;
     audioThread = nullptr;
-    notifications.playFamilyAlert();
+    notifications.playFamilyAlert(17);
     assert(drv.waveformWrites == 2 && drv.starts == 1 && speaker.starts == 0);
 
     audioThread = &speaker;
-    notifications.playFamilyAlert();
-    notifications.playFamilyAlert();
+    notifications.playFamilyAlert(17);
+    notifications.playFamilyAlert(17);
     assert(drv.waveformWrites == 2 && drv.starts == 1 && speaker.starts == 1 && speaker.tone == FAMILY_TONE);
 
     mode = Mode::Off;
-    notifications.playFamilyAlert();
+    notifications.playFamilyAlert(17);
     assert(drv.waveformWrites == 2 && drv.starts == 1 && speaker.starts == 1);
     audioThread = nullptr;
     std::puts("Family Vibrate drives only the motor, Sound drives only the speaker, and Off drives neither.");
