@@ -20,7 +20,7 @@ A two-way neighborhood pager for families. This independent Meshtastic firmware 
 
 1. On your computer, plug in the **LilyGO T-LoRa Pager**. Close other browser tabs or apps using its USB serial connection.
 2. [Open the Kidstastic updater](https://espressif.github.io/esp-launchpad/?flashConfigURL=https%3A%2F%2Fgithub.com%2FEmilyLiepold%2Fkidstastic%2Freleases%2Flatest%2Fdownload%2Flaunchpad.toml&crossDomain=true).
-3. In **Quick Start**, choose **Connect** and select the Pager's USB serial port. The firmware selection is labeled **Family Pager**. Choose **Flash** and keep the cable connected until it finishes. Restart the Pager if it doesn't restart on its own.
+3. In **Quick Start**, choose **Connect** and select the Pager's USB serial port. In **Select Application**, choose **Kidstastic** (labeled **Family Pager** in older releases). Choose **Flash** and keep the cable connected until it finishes. Restart the Pager if it doesn't restart on its own.
 
 **No serial port?** Try a known data cable and another USB port. If needed, hold **BOOT**, tap **RST**, then release **BOOT**. Reconnect in the flasher and restart the device after flashing. [LilyGO bootloader guide](https://github.com/Xinyuan-LILYGO/LilyGoLib/blob/master/docs/lilygo-t-lora-pager.md#entering-download-mode-on-the-t-lora-pager)
 

@@ -124,9 +124,9 @@ def launchpad_config(repo, release_tag, firmware_version):
     return f"""esp_toml_version = 1.0
 firmware_images_url = ""
 multipart = true
-supported_apps = ["Family Pager"]
+supported_apps = ["Kidstastic"]
 
-["Family Pager"]
+["Kidstastic"]
 chipsets = ["ESP32-S3"]
 description = "Meshtastic {firmware_version} app update for the LilyGO T-LoRa Pager with the stock partition layout."
 image.esp32-s3.parts = ["{url}"]
