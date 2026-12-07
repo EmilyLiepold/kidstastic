@@ -12,6 +12,8 @@ Use a stock Meshtastic app to configure the radios and share a `Family` channel 
 
 While writing a message, tap Space to type a space or hold it for about 600 ms and release to open the emoji picker. Turn the wheel to browse favorites and the rest of the catalog. Press the wheel or Enter to add the highlighted emoji to the draft, or press Backspace to return to the draft. Review the message before sending. Emoji count toward the 200-byte limit, and Backspace in the draft removes the whole emoji.
 
+The Desk Accessory interface uses Microsoft's [Fluent Emoji](https://github.com/microsoft/fluentui-emoji/tree/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc) artwork for eight color favorites. The source archive contains the MIT notice at `firmware/src/graphics/PagerFamilyFavoriteArt.LICENSE.md`.
+
 ## Find Family and share a fix
 
 Enable the onboard GPS through the Meshtastic app. On each Pager that should share, open **Reply → Share location on send** and turn it on. Sharing starts off and the preference is saved on that Pager. While you prepare a reply, the Pager keeps the receiver awake and shows the age of a usable fix or that it is looking for one. If a typed message or quick reply enters the radio queue and the Pager has an onboard fix from the last 30 seconds, it can queue a separate, full-precision Meshtastic position on Family. The map connected to a stock Family radio can display it. Text can still queue when location is off or unavailable. The location status tracks the radio separately from the text and reports local transmission only after the radio confirms it. Reception by another radio remains unconfirmed.
@@ -78,6 +80,8 @@ The host harness exercises the chat controller, RGB565 renderer, and raw Pager k
 ```sh
 SANITIZE=1 bash tests/run.sh /path/to/patched/firmware
 ```
+
+Set `PAGER_PREVIEW_DIR` to save native 480 × 222 host-rendered PPM frames.
 
 ## Source
 

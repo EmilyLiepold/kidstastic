@@ -13,6 +13,10 @@ source="$firmware/src"
 fonts="$dependencies/ESP8266 and ESP32 OLED driver for SSD1306 displays/src"
 audio="$dependencies/ESP8266Audio/src"
 cxx="${CXX:-clang++}"
+preview_dir="${PAGER_PREVIEW_DIR:-}"
+if [[ -n "$preview_dir" && "$preview_dir" != /* ]]; then
+    preview_dir="$PWD/$preview_dir"
+fi
 
 if [[ ! -f "$fonts/OLEDDisplayFonts.cpp" || ! -f "$audio/AudioGeneratorRTTTL.cpp" || ! -f "$dependencies/Nanopb/pb.h" ]]; then
     printf 'Build the tlora-pager-family target before running the host checks.\n' >&2
@@ -40,6 +44,10 @@ chat_flags=(-DHAS_SCREEN=1 -DST7796_CS=0 -DPROGMEM= -include cstdint -I "$tests/
     "$source/graphics/EmoteRenderer.cpp" "$source/graphics/emotes.cpp" \
     "$fonts/OLEDDisplayFonts.cpp" "$tests/chat/check.cpp" -o chat
 ./chat
+if [[ -n "$preview_dir" ]]; then
+    mkdir -p -- "$preview_dir"
+    cp -- ./*.ppm "$preview_dir/"
+fi
 
 bash "$tests/emoji-catalog/run.sh" "$firmware"
 bash "$tests/emoji-keyboard/run.sh" "$firmware"
