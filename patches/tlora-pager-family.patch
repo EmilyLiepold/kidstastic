@@ -1356,10 +1356,10 @@ index 0000000000000000000000000000000000000000..c4efa3fc932dcbb237e7e83028d88872
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..f3bf245dfe6c6c9e83132ef37f65e22c552fb924
+index 0000000000000000000000000000000000000000..14bac6690666a0c7b9de7e26cf6f619b5754f29e
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.cpp
-@@ -0,0 +1,1066 @@
+@@ -0,0 +1,1196 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2076,7 +2076,7 @@ index 0000000000000000000000000000000000000000..f3bf245dfe6c6c9e83132ef37f65e22c
 +    titleBar(canvas, u"Reply");
 +    paintLocationPreview(canvas, frame);
 +    constexpr std::u16string_view options[]{u"Quick reply", u"Write a message", u"Notifications", u"Find Family",
-+                                            u"Share location on send"};
++                                            u"Share location on send", u"Settings"};
 +    constexpr int count = static_cast<int>(ReplyOption::Count);
 +    static_assert(count == sizeof(options) / sizeof(options[0]));
 +    constexpr int visible = 4;
@@ -2086,7 +2086,7 @@ index 0000000000000000000000000000000000000000..f3bf245dfe6c6c9e83132ef37f65e22c
 +    const int trackHeight = bodyBottom - bodyTop;
 +    const int thumbHeight = trackHeight * visible / count;
 +    canvas.fill(screenWidth - 8, bodyTop, 1, trackHeight, line);
-+    canvas.fill(screenWidth - 8, bodyTop + (trackHeight - thumbHeight) * first, 2, thumbHeight, secondary);
++    canvas.fill(screenWidth - 8, bodyTop + (trackHeight - thumbHeight) * first / (count - visible), 2, thumbHeight, secondary);
 +    footer(canvas);
 +    footerControls(canvas, true, Backspace::Return);
 +}
@@ -2264,6 +2264,80 @@ index 0000000000000000000000000000000000000000..f3bf245dfe6c6c9e83132ef37f65e22c
 +        canvas.text(noticeLeft + 7, footerTop + 11, u"Could not save", small, peach);
 +}
 +
++void paintSettings(Canvas &canvas, const Frame &frame)
++{
++    titleBar(canvas, u"Settings");
++    menuRow(canvas, 0, u"Home", frame.selected == 0);
++    footer(canvas);
++    footerControls(canvas, false, Backspace::Return);
++}
++
++std::u16string_view homeIssueText(HomeIssue issue)
++{
++    switch (issue) {
++    case HomeIssue::NoFix:
++        return u"No fresh GPS fix";
++    case HomeIssue::Stale:
++        return u"GPS fix is stale";
++    case HomeIssue::GpsDisabled:
++        return u"GPS is off";
++    case HomeIssue::SaveFailed:
++        return u"Could not save Home";
++    case HomeIssue::ClearFailed:
++        return u"Could not clear Home";
++    default:
++        return {};
++    }
++}
++
++void paintHome(Canvas &canvas, const Frame &frame)
++{
++    titleBar(canvas, u"Home");
++    menuRow(canvas, 0, frame.home.saved ? u"Replace with current location" : u"Save current location", frame.selected == 0);
++    if (frame.home.saved)
++        menuRow(canvas, 1, u"Clear saved Home", frame.selected == 1);
++
++    const int detailsTop = bodyTop + (frame.home.saved ? 76 : 48);
++    canvas.text(margin, detailsTop, u"Home stays on this Pager.", small, secondary);
++    if (frame.homeIssue == HomeIssue::None && frame.home.fix != PagerFamilyHome::Fix::Ready) {
++        const auto gps = frame.home.fix == PagerFamilyHome::Fix::Disabled ? u"GPS is off" : u"Seeking GPS";
++        canvas.text(margin, detailsTop + 19, gps, small, peach);
++    }
++    footer(canvas);
++    const int noticeLeft = footerControls(canvas, frame.home.saved, Backspace::Return);
++    canvas.text(noticeLeft + 7, footerTop + 10, homeIssueText(frame.homeIssue), small, peach);
++}
++
++void paintHomeConfirm(Canvas &canvas, const Frame &frame)
++{
++    std::u16string_view title = u"Save Home?";
++    std::u16string_view action = u"Save Home";
++    std::u16string_view detail = u"Use this spot as your meetup waypoint.";
++    if (frame.homeAction == HomeAction::Replace) {
++        title = u"Replace Home?";
++        action = u"Replace Home";
++        detail = u"Use your current location as the new waypoint.";
++    } else if (frame.homeAction == HomeAction::Clear) {
++        title = u"Clear Home?";
++        action = u"Clear Home";
++        detail = u"This removes the Home pin from Find Family.";
++    }
++
++    titleBar(canvas, title);
++    canvas.text(margin, bodyTop + 22, detail, medium, foreground);
++    if (frame.homeAction != HomeAction::Clear)
++        canvas.text(margin, bodyTop + 51, u"Home stays on this Pager.", small, secondary);
++    canvas.text(margin, bodyTop + 74, homeIssueText(frame.homeIssue), small, peach);
++    footer(canvas);
++    footerControls(canvas, true, Backspace::Return);
++    constexpr int actionWidth = 150;
++    constexpr int backWidth = 110;
++    constexpr int actionLeft = screenWidth - margin - actionWidth;
++    constexpr int backLeft = actionLeft - backWidth - 8;
++    button(canvas, backLeft, footerTop + 2, backWidth, 32, u"Go back", frame.selected == 0);
++    button(canvas, actionLeft, footerTop + 2, actionWidth, 32, action, frame.selected == 1);
++}
++
 +struct FindDiagnostic {
 +    std::u16string_view status;
 +    std::u16string_view hint;
@@ -2290,7 +2364,8 @@ index 0000000000000000000000000000000000000000..f3bf245dfe6c6c9e83132ef37f65e22c
 +    }
 +    if (!frame.locationTimeReady)
 +        return needsClock;
-+    return {frame.ownLocationFresh ? std::u16string_view{} : u"No current GPS fix", shareHint};
++    const bool hasLocalFix = frame.ownLocationFresh || frame.home.hasDistance;
++    return {hasLocalFix ? std::u16string_view{} : u"No current GPS fix", shareHint};
 +}
 +
 +void paintNorthUpBearing(Canvas &canvas, int x, int top, std::string_view bearing, Ink ink)
@@ -2310,30 +2385,75 @@ index 0000000000000000000000000000000000000000..f3bf245dfe6c6c9e83132ef37f65e22c
 +    chevron(canvas, x + 6 * east, y + 6 * south, east, south, ink);
 +}
 +
++void paintHomePin(Canvas &canvas, int left, int top)
++{
++    canvas.fill(left + 4, top, 6, 1, accent);
++    canvas.fill(left + 2, top + 1, 2, 1, accent);
++    canvas.fill(left + 10, top + 1, 2, 1, accent);
++    canvas.fill(left + 1, top + 2, 1, 8, accent);
++    canvas.fill(left + 12, top + 2, 1, 8, accent);
++    canvas.fill(left + 6, top + 4, 2, 3, accent);
++    for (int step = 0; step < 6; ++step) {
++        canvas.fill(left + 1 + step, top + 10 + step, 1, 1, accent);
++        canvas.fill(left + 12 - step, top + 10 + step, 1, 1, accent);
++    }
++}
++
++void paintFindHome(Canvas &canvas, const Frame &frame, int height, int rangeRight, int bearingCenter)
++{
++    const auto *rangeFont = FONT_LARGE_LOCAL;
++    canvas.fill(margin, bodyTop, screenWidth - 2 * margin, height, bar);
++    canvas.outline(margin, bodyTop, screenWidth - 2 * margin, height, line);
++    paintHomePin(canvas, margin + 12, bodyTop + (height - 16) / 2);
++    canvas.text(margin + 36, bodyTop + (height - medium[1]) / 2, u"Home", medium, foreground);
++
++    if (!frame.home.hasDistance) {
++        constexpr std::u16string_view status = u"Seeking GPS";
++        canvas.text(rangeRight - textWidth(medium, status), bodyTop + (height - medium[1]) / 2, status, medium, peach);
++    } else if (frame.home.nearby) {
++        constexpr std::u16string_view status = u"Near Home";
++        canvas.text(rangeRight - textWidth(rangeFont, status), bodyTop + (height - rangeFont[1]) / 2, status, rangeFont, accent);
++    } else {
++        const auto distance = displayText(frame.homeDistance);
++        canvas.text(rangeRight - textWidth(rangeFont, distance), bodyTop + (height - rangeFont[1]) / 2, distance, rangeFont, accent);
++        if (frame.home.direction)
++            paintNorthUpBearing(canvas, bearingCenter, bodyTop + 1, frame.home.direction, accent);
++    }
++}
++
 +void paintFindFamily(Canvas &canvas, const Frame &frame)
 +{
 +    titleBar(canvas, u"Find Family");
 +    constexpr int rowHeight = (bodyBottom - bodyTop) / FIND_VISIBLE_ROWS;
-+    constexpr int trackHeight = rowHeight * FIND_VISIBLE_ROWS;
 +    constexpr int bearingCenter = screenWidth - margin - 17;
 +    constexpr int rangeRight = bearingCenter - 23;
 +    const auto *rangeFont = FONT_LARGE_LOCAL;
++    const int visibleRows = findVisibleRows(frame.home.saved);
++    const int listTop = frame.home.saved ? bodyTop + rowHeight : bodyTop;
++    const int trackHeight = rowHeight * visibleRows;
 +    const int count = frame.locations ? static_cast<int>(frame.locations->size()) : 0;
 +    const auto diagnostic = findDiagnostic(frame, count == 0);
-+    const int maximum = std::max(0, count - FIND_VISIBLE_ROWS);
++    const int maximum = std::max(0, count - visibleRows);
 +    const int first = std::clamp(frame.selected, 0, maximum);
++    if (frame.home.saved)
++        paintFindHome(canvas, frame, rowHeight - 3, rangeRight, bearingCenter);
 +    if (count == 0) {
 +        const bool hasStatus = !diagnostic.status.empty();
-+        const int messageTop = (bodyTop + bodyBottom) / 2 - (hasStatus ? 28 : 18);
++        const bool showMeetupHint = !frame.home.saved;
++        const int centerY = (listTop + bodyBottom) / 2;
++        const int messageTop = centerY - (hasStatus ? 28 : 18) - (showMeetupHint ? 8 : 0);
 +        canvas.text(margin, messageTop, u"No Family locations yet", medium, foreground);
 +        if (hasStatus)
 +            canvas.text(margin, messageTop + 25, diagnostic.status, small, peach);
-+        canvas.text(margin, messageTop + (hasStatus ? 43 : 25), diagnostic.hint, small, secondary);
++        const int hintTop = messageTop + (hasStatus ? 43 : 25);
++        canvas.text(margin, hintTop, diagnostic.hint, small, secondary);
++        if (showMeetupHint)
++            canvas.text(margin, hintTop + 17, u"Head to your agreed meetup spot.", small, secondary);
 +    } else {
-+        const int last = std::min(count, first + FIND_VISIBLE_ROWS);
++        const int last = std::min(count, first + visibleRows);
 +        for (int i = first; i < last; ++i) {
 +            const auto &member = (*frame.locations)[i];
-+            const int top = bodyTop + (i - first) * rowHeight;
++            const int top = listTop + (i - first) * rowHeight;
 +            const auto distance = displayText(member.distance);
 +            const int distanceLeft = rangeRight - textWidth(rangeFont, distance);
 +            const auto name = fit(displayText(member.name), medium, distanceLeft - margin - 18);
@@ -2351,13 +2471,14 @@ index 0000000000000000000000000000000000000000..f3bf245dfe6c6c9e83132ef37f65e22c
 +        }
 +    }
 +    if (maximum) {
-+        const int thumbHeight = std::max(17, trackHeight * FIND_VISIBLE_ROWS / count);
-+        canvas.fill(screenWidth - 6, bodyTop, 2, trackHeight, line);
-+        canvas.fill(screenWidth - 6, bodyTop + first * (trackHeight - thumbHeight) / maximum, 2, thumbHeight, accent);
++        const int thumbHeight = std::max(17, trackHeight * visibleRows / count);
++        canvas.fill(screenWidth - 6, listTop, 2, trackHeight, line);
++        canvas.fill(screenWidth - 6, listTop + first * (trackHeight - thumbHeight) / maximum, 2, thumbHeight, accent);
 +    }
 +    footer(canvas);
 +    footerControls(canvas, maximum > 0, Backspace::Return);
-+    if (count && !diagnostic.status.empty())
++    const bool homeShowsNoFix = frame.home.saved && !frame.home.hasDistance && diagnostic.status == u"No current GPS fix";
++    if (count && !diagnostic.status.empty() && !homeShowsNoFix)
 +        canvas.text(screenWidth - margin - textWidth(small, diagnostic.status), footerTop + 10, diagnostic.status, small, peach);
 +}
 +
@@ -2414,6 +2535,15 @@ index 0000000000000000000000000000000000000000..f3bf245dfe6c6c9e83132ef37f65e22c
 +    case Page::Emoji:
 +        paintEmoji(canvas, frame);
 +        break;
++    case Page::Settings:
++        paintSettings(canvas, frame);
++        break;
++    case Page::Home:
++        paintHome(canvas, frame);
++        break;
++    case Page::HomeConfirm:
++        paintHomeConfirm(canvas, frame);
++        break;
 +    }
 +    paintBattery(canvas, frame.batteryPercent, frame.charging);
 +    if (pixels)
@@ -2428,14 +2558,15 @@ index 0000000000000000000000000000000000000000..f3bf245dfe6c6c9e83132ef37f65e22c
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.h b/src/graphics/PagerFamilyChatView.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..344f1022c0819742d791c8797df34c9e9cfd7dc3
+index 0000000000000000000000000000000000000000..f4e5759d89f3b3ab899dd31a8f42b1561e9d2af6
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.h
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,87 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
 +
++#include "graphics/PagerFamilyHome.h"
 +#include "graphics/PagerFamilyLocation.h"
 +#include <OLEDDisplay.h>
 +#include <cstddef>
@@ -2449,12 +2580,17 @@ index 0000000000000000000000000000000000000000..344f1022c0819742d791c8797df34c9e
 +
 +constexpr size_t MAX_TEXT_LENGTH = 200;
 +constexpr int FIND_VISIBLE_ROWS = 3;
++constexpr int findVisibleRows(bool homeSaved) { return homeSaved ? FIND_VISIBLE_ROWS - 1 : FIND_VISIBLE_ROWS; }
 +
-+enum class Page { Setup, Chat, Reply, Quick, Compose, Confirm, Notifications, FindFamily, ShareLocation, Emoji };
++enum class Page {
++    Setup, Chat, Reply, Quick, Compose, Confirm, Notifications, FindFamily, ShareLocation, Emoji, Settings, Home, HomeConfirm
++};
 +enum class Delivery { None, Pending, Relayed, Unconfirmed };
 +enum class UnreadState : uint8_t { Read, PendingVisible, Unread, Presented };
 +enum class LocationStatus { Off, Ready, Queued, NoFix, Stale, Blocked, QueueFailed, GpsDisabled, Transmitted, TxFailed, TxUnconfirmed };
-+enum class ReplyOption { Quick, Compose, Notifications, FindFamily, ShareLocation, Count };
++enum class ReplyOption { Quick, Compose, Notifications, FindFamily, ShareLocation, Settings, Count };
++enum class HomeAction { Save, Replace, Clear };
++enum class HomeIssue { None, NoFix, Stale, GpsDisabled, SaveFailed, ClearFailed };
 +
 +struct LocationRow {
 +    std::string name;
@@ -2501,6 +2637,10 @@ index 0000000000000000000000000000000000000000..344f1022c0819742d791c8797df34c9e
 +    bool emojiFull = false;
 +    bool trackReadVisibility = false;
 +    bool privateFamily = false;
++    PagerFamilyHome::Status home{};
++    std::string homeDistance;
++    HomeAction homeAction = HomeAction::Save;
++    HomeIssue homeIssue = HomeIssue::None;
 +};
 +
 +// Chat layout records each row height and returns the maximum scroll offset.
@@ -2511,10 +2651,10 @@ index 0000000000000000000000000000000000000000..344f1022c0819742d791c8797df34c9e
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7a753a5f1
+index 0000000000000000000000000000000000000000..e6557f604290a0a3a084e1a251eca777eb847c88
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,902 @@
+@@ -0,0 +1,1030 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2527,6 +2667,7 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +#include "graphics/PagerFamilyChannel.h"
 +#include "graphics/PagerFamilyChatView.h"
 +#include "graphics/PagerFamilyEmoji.h"
++#include "graphics/PagerFamilyHome.h"
 +#include "graphics/PagerFamilyLocation.h"
 +#include "graphics/PagerFamilyReminder.h"
 +#include "graphics/Screen.h"
@@ -2547,7 +2688,9 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +
 +using PagerFamilyChatView::ChatMessage;
 +using PagerFamilyChatView::Delivery;
-+using PagerFamilyChatView::FIND_VISIBLE_ROWS;
++using PagerFamilyChatView::findVisibleRows;
++using PagerFamilyChatView::HomeAction;
++using PagerFamilyChatView::HomeIssue;
 +using PagerFamilyChatView::LocationRow;
 +using PagerFamilyChatView::LocationStatus;
 +using PagerFamilyChatView::MAX_TEXT_LENGTH;
@@ -2562,6 +2705,7 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +constexpr uint32_t RELAY_TIMEOUT_MS = 60000;
 +
 +enum class Action { Other, Previous, Next, Select, Back, Cancel, Character, EmojiPrompt };
++enum class Confirmation { None, GoBack, Apply };
 +
 +struct PendingMessagePaint {
 +    uint32_t sender;
@@ -2581,6 +2725,9 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +    bool emojiFull = false;
 +    int locationOffset = 0;
 +    int maximumLocationOffset = 0;
++    int homeIndex = 0;
++    HomeAction homeAction = HomeAction::Save;
++    HomeIssue homeIssue = HomeIssue::None;
 +    bool shareSelected = false;
 +    int scrollY = 0;
 +    int maxScrollY = 0;
@@ -2592,7 +2739,7 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +    bool confirmShown = false;
 +    bool confirmFramePending = false;
 +    uint32_t confirmPressFloor = 0;
-+    bool sendSelected = false;
++    bool confirmActionSelected = false;
 +    bool sendFailed = false;
 +    bool settingsFailed = false;
 +    std::string draft;
@@ -2621,6 +2768,10 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +           page == Page::ShareLocation;
 +}
 +
++bool isConfirmationPage(Page page) { return page == Page::Confirm || page == Page::HomeConfirm; }
++
++bool isHomePage(Page page) { return page == Page::Home || page == Page::HomeConfirm; }
++
 +void markPendingUnread()
 +{
 +    for (auto &message : messages) {
@@ -2640,12 +2791,13 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +        activeComposeGeneration = 0;
 +    if (!screenAwake || view.page != Page::Emoji)
 +        view.emojiShown = false;
-+    if (!screenAwake || view.page != Page::Confirm) {
++    if (!screenAwake || !isConfirmationPage(view.page)) {
 +        view.confirmShown = false;
 +        view.confirmFramePending = false;
 +    }
 +    const bool requested =
-+        screenAwake && (view.page == Page::FindFamily || (isLocationPreparation(view.page) && PagerFamilyLocation::shareEnabled()));
++        screenAwake && (view.page == Page::FindFamily || isHomePage(view.page) ||
++                         (isLocationPreparation(view.page) && PagerFamilyLocation::shareEnabled()));
 +    if (requested != samplingGps) {
 +        samplingGps = requested;
 +        PagerFamilyLocation::setFinding(requested);
@@ -2943,7 +3095,7 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +        view.page = Page::Confirm;
 +        view.confirmShown = false;
 +        view.confirmFramePending = false;
-+        view.sendSelected = true;
++        view.confirmActionSelected = true;
 +        view.sendFailed = false;
 +    }
 +}
@@ -3023,9 +3175,60 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +            view.settingsFailed = false;
 +            view.page = Page::ShareLocation;
 +            break;
++        case ReplyOption::Settings:
++            view.page = Page::Settings;
++            break;
 +        case ReplyOption::Count:
 +            break;
 +        }
++    }
++}
++
++void handleSettings(Action action)
++{
++    if (action == Action::Back || action == Action::Cancel) {
++        view.page = Page::Reply;
++    } else if (action == Action::Select) {
++        view.homeIndex = 0;
++        view.homeIssue = HomeIssue::None;
++        view.page = Page::Home;
++    }
++}
++
++HomeIssue homeFixIssue(PagerFamilyHome::Fix fix)
++{
++    switch (fix) {
++    case PagerFamilyHome::Fix::Ready:
++        return HomeIssue::None;
++    case PagerFamilyHome::Fix::NoFix:
++        return HomeIssue::NoFix;
++    case PagerFamilyHome::Fix::Stale:
++        return HomeIssue::Stale;
++    case PagerFamilyHome::Fix::Disabled:
++        return HomeIssue::GpsDisabled;
++    }
++    return HomeIssue::NoFix;
++}
++
++void handleHome(Action action)
++{
++    const int step = direction(action);
++    if (action == Action::Back || action == Action::Cancel) {
++        view.page = Page::Settings;
++    } else if (step) {
++        view.homeIndex = std::clamp(view.homeIndex + step, 0, PagerFamilyHome::view().saved ? 1 : 0);
++        view.homeIssue = HomeIssue::None;
++    } else if (action == Action::Select) {
++        const auto home = PagerFamilyHome::view();
++        const auto operation = home.saved ? (view.homeIndex == 0 ? HomeAction::Replace : HomeAction::Clear) : HomeAction::Save;
++        view.homeIssue = operation == HomeAction::Clear ? HomeIssue::None : homeFixIssue(home.fix);
++        if (view.homeIssue != HomeIssue::None)
++            return;
++        view.homeAction = operation;
++        view.confirmActionSelected = false;
++        view.confirmShown = false;
++        view.confirmFramePending = false;
++        view.page = Page::HomeConfirm;
 +    }
 +}
 +
@@ -3157,25 +3360,65 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +    return screenAwake && screen && screen->isFamilyFrameActive() && !screen->isOverlayBannerShowing();
 +}
 +
-+void handleConfirm(Action action, uint32_t physicalPressId)
++Confirmation confirmInput(Action action, uint32_t physicalPressId)
 +{
 +    if (const int step = direction(action)) {
-+        const bool sendSelected = step > 0;
-+        if (view.confirmShown && confirmationIsExposed() && view.sendSelected != sendSelected) {
-+            view.sendSelected = sendSelected;
++        const bool actionSelected = step > 0;
++        if (view.confirmShown && confirmationIsExposed() && view.confirmActionSelected != actionSelected) {
++            view.confirmActionSelected = actionSelected;
 +            view.confirmShown = false;
 +            view.confirmFramePending = false;
 +        }
 +    } else if (action == Action::Back || action == Action::Cancel) {
-+        view.page = view.reviewBack;
++        return Confirmation::GoBack;
 +    } else if (action == Action::Select && view.confirmShown && confirmationIsExposed() &&
 +               PagerSelectPress::isAfter(physicalPressId, view.confirmPressFloor)) {
 +        view.confirmPressFloor = physicalPressId;
-+        if (view.sendSelected)
-+            sendDraft();
-+        else
-+            view.page = view.reviewBack;
++        return view.confirmActionSelected ? Confirmation::Apply : Confirmation::GoBack;
 +    }
++    return Confirmation::None;
++}
++
++void handleConfirm(Action action, uint32_t physicalPressId)
++{
++    const auto decision = confirmInput(action, physicalPressId);
++    if (decision == Confirmation::Apply)
++        sendDraft();
++    else if (decision == Confirmation::GoBack)
++        view.page = view.reviewBack;
++}
++
++HomeIssue homeSaveIssue(PagerFamilyHome::SaveResult result)
++{
++    switch (result) {
++    case PagerFamilyHome::SaveResult::Saved:
++        return HomeIssue::None;
++    case PagerFamilyHome::SaveResult::NoFix:
++        return HomeIssue::NoFix;
++    case PagerFamilyHome::SaveResult::Stale:
++        return HomeIssue::Stale;
++    case PagerFamilyHome::SaveResult::Disabled:
++        return HomeIssue::GpsDisabled;
++    case PagerFamilyHome::SaveResult::Failed:
++        return HomeIssue::SaveFailed;
++    }
++    return HomeIssue::SaveFailed;
++}
++
++void handleHomeConfirm(Action action, uint32_t physicalPressId)
++{
++    const auto decision = confirmInput(action, physicalPressId);
++    if (decision == Confirmation::None)
++        return;
++    if (decision == Confirmation::Apply) {
++        if (view.homeAction == HomeAction::Clear)
++            view.homeIssue = PagerFamilyHome::clear() ? HomeIssue::None : HomeIssue::ClearFailed;
++        else
++            view.homeIssue = homeSaveIssue(PagerFamilyHome::saveCurrent());
++        if (view.homeIssue == HomeIssue::None)
++            view.homeIndex = 0;
++    }
++    view.page = Page::Home;
 +}
 +
 +int activeSelection()
@@ -3188,13 +3431,16 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +    case Page::Emoji:
 +        return static_cast<int>(view.emojiIndex);
 +    case Page::Confirm:
-+        return view.sendSelected ? 1 : 0;
++    case Page::HomeConfirm:
++        return view.confirmActionSelected ? 1 : 0;
 +    case Page::Notifications:
 +        return view.alertIndex;
 +    case Page::FindFamily:
 +        return view.locationOffset;
 +    case Page::ShareLocation:
 +        return view.shareSelected ? 1 : 0;
++    case Page::Home:
++        return view.homeIndex;
 +    default:
 +        return 0;
 +    }
@@ -3301,6 +3547,15 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +    case Page::ShareLocation:
 +        handleShareLocation(action);
 +        break;
++    case Page::Settings:
++        handleSettings(action);
++        break;
++    case Page::Home:
++        handleHome(action);
++        break;
++    case Page::HomeConfirm:
++        handleHomeConfirm(action, event.physicalPressId);
++        break;
 +    case Page::Setup:
 +        break;
 +    }
@@ -3318,11 +3573,20 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +    const auto presets = page == Page::Quick ? loadPresets() : std::vector<std::string>();
 +    bool ownFresh = false;
 +    const auto locations = page == Page::FindFamily ? loadLocations(ownFresh) : std::vector<LocationRow>();
++    const auto home = isHomePage(page) || page == Page::FindFamily ? PagerFamilyHome::view() : PagerFamilyHome::Status{};
++    const auto homeDistance = home.hasDistance ? formatDistance(home.distanceMeters, home.direction) : std::string();
 +    if (page == Page::Quick)
 +        view.presetIndex = std::clamp(view.presetIndex, 0, std::max(0, static_cast<int>(presets.size()) - 1));
 +    if (page == Page::FindFamily) {
-+        view.maximumLocationOffset = std::max(0, static_cast<int>(locations.size()) - FIND_VISIBLE_ROWS);
++        view.maximumLocationOffset = std::max(0, static_cast<int>(locations.size()) - findVisibleRows(home.saved));
 +        view.locationOffset = std::min(view.locationOffset, view.maximumLocationOffset);
++    }
++    if (page == Page::Home) {
++        if (!home.saved)
++            view.homeIndex = 0;
++        if (home.fix == PagerFamilyHome::Fix::Ready &&
++            (view.homeIssue == HomeIssue::NoFix || view.homeIssue == HomeIssue::Stale || view.homeIssue == HomeIssue::GpsDisabled))
++            view.homeIssue = HomeIssue::None;
 +    }
 +    const int battery = powerStatus && powerStatus->getHasBattery() ? powerStatus->getBatteryChargePercent() : -1;
 +    uint32_t gpsFixAgeMs = UINT32_MAX;
@@ -3358,7 +3622,11 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +                                         view.emojiPage,
 +                                         view.emojiFull,
 +                                         trackReadVisibility,
-+                                         page == Page::Chat && channelAvailable()};
++                                         page == Page::Chat && channelAvailable(),
++                                         home,
++                                         homeDistance,
++                                         view.homeAction,
++                                         view.homeIssue};
 +    const int maxScrollY = PagerFamilyChatView::drawFrame(display, x, y, frame);
 +    if (fullFrame)
 +        markPendingUnread();
@@ -3381,7 +3649,7 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +    }
 +    if (page == Page::Emoji)
 +        view.emojiShown = screenAwake && !frame.showStockOverlay;
-+    const bool confirmExposed = page == Page::Confirm && fullFrame && confirmationIsExposed();
++    const bool confirmExposed = isConfirmationPage(page) && fullFrame && confirmationIsExposed();
 +    view.confirmFramePending = confirmExposed && !view.confirmShown;
 +    if (!confirmExposed)
 +        view.confirmShown = false;
@@ -3408,7 +3676,7 @@ index 0000000000000000000000000000000000000000..20b3e63428a2b83b0db4d063477bf4d7
 +    if (!view.confirmFramePending)
 +        return;
 +    view.confirmFramePending = false;
-+    if (view.page != Page::Confirm || !confirmationIsExposed() || (capturePendingSelects && !capturePendingSelects()))
++    if (!isConfirmationPage(view.page) || !confirmationIsExposed() || (capturePendingSelects && !capturePendingSelects()))
 +        return;
 +    view.confirmPressFloor = PagerSelectPress::latest();
 +    view.confirmShown = true;
@@ -4536,10 +4804,10 @@ index 0000000000000000000000000000000000000000..73c26e2fe231713fbbd502b8198b1a68
 +} // namespace graphics::PagerFamilyLocation
 diff --git a/src/graphics/PagerFamilyLocationData.cpp b/src/graphics/PagerFamilyLocationData.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..208319172abb3577a1ab646a685c0e136cd6c29a
+index 0000000000000000000000000000000000000000..855bc976126c825c677d46a43e9a8b0f6a35517c
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocationData.cpp
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,256 @@
 +#include "graphics/PagerFamilyLocationData.h"
 +#include <algorithm>
 +#include <cmath>
@@ -4560,15 +4828,9 @@ index 0000000000000000000000000000000000000000..208319172abb3577a1ab646a685c0e13
 +constexpr double ANGLE_SCALE = PI / (180.0 * 10000000.0);
 +constexpr double EARTH_RADIUS_METERS = 6371008.8;
 +
-+bool validCoordinates(const Position &position)
-+{
-+    return position.latitudeI >= -MAX_LATITUDE_I && position.latitudeI <= MAX_LATITUDE_I &&
-+           position.longitudeI >= -MAX_LONGITUDE_I && position.longitudeI <= MAX_LONGITUDE_I;
-+}
-+
 +bool valid(const Position &position)
 +{
-+    return validCoordinates(position) && position.sampleUtc >= MIN_VALID_UTC;
++    return validCoordinates({position.latitudeI, position.longitudeI}) && position.sampleUtc >= MIN_VALID_UTC;
 +}
 +
 +uint32_t sampleAge(const Position &position, uint32_t utc)
@@ -4614,8 +4876,19 @@ index 0000000000000000000000000000000000000000..208319172abb3577a1ab646a685c0e13
 +    return static_cast<uint32_t>(std::min<uint64_t>(age, UNKNOWN_AGE_SECONDS - 1));
 +}
 +
-+void describeDistance(View &view, const Position &from, const Position &to)
++} // namespace
++
++bool validCoordinates(Coordinates coordinates)
 +{
++    return coordinates.latitudeI >= -MAX_LATITUDE_I && coordinates.latitudeI <= MAX_LATITUDE_I &&
++           coordinates.longitudeI >= -MAX_LONGITUDE_I && coordinates.longitudeI <= MAX_LONGITUDE_I;
++}
++
++Navigation navigate(Coordinates from, Coordinates to)
++{
++    Navigation view;
++    if (!validCoordinates(from) || !validCoordinates(to))
++        return view;
 +    const double latitude = from.latitudeI * ANGLE_SCALE;
 +    const double destination = to.latitudeI * ANGLE_SCALE;
 +    const double deltaLat = destination - latitude;
@@ -4633,15 +4906,14 @@ index 0000000000000000000000000000000000000000..208319172abb3577a1ab646a685c0e13
 +    const double north =
 +        std::cos(latitude) * std::sin(destination) - std::sin(latitude) * std::cos(destination) * std::cos(deltaLon);
 +    if (view.distanceMeters == 0 || std::hypot(east, north) < 1e-12)
-+        return;
++        return view;
 +
 +    constexpr const char *DIRECTIONS[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
 +    const double bearing = std::atan2(east, north) * (180 / PI);
 +    const auto direction = static_cast<unsigned>((bearing + 360 + 22.5) / 45) % 8;
 +    view.direction = DIRECTIONS[direction];
++    return view;
 +}
-+
-+} // namespace
 +
 +bool encode(const Position &position, Payload &payload)
 +{
@@ -4715,7 +4987,8 @@ index 0000000000000000000000000000000000000000..208319172abb3577a1ab646a685c0e13
 +
 +bool Cache::acceptUntimed(uint32_t sender, const Position &position, uint64_t receivedMs)
 +{
-+    if (!scope || !sender || sender == std::numeric_limits<uint32_t>::max() || position.sampleUtc || !validCoordinates(position))
++    if (!scope || !sender || sender == std::numeric_limits<uint32_t>::max() || position.sampleUtc ||
++        !validCoordinates({position.latitudeI, position.longitudeI}))
 +        return false;
 +
 +    auto *slot = find(sender);
@@ -4780,18 +5053,23 @@ index 0000000000000000000000000000000000000000..208319172abb3577a1ab646a685c0e13
 +
 +    const uint64_t elapsed = (now.monotonicMs - entry.receivedMs) / 1000;
 +    view.reportAgeSeconds = static_cast<uint32_t>(std::min<uint64_t>(elapsed, UNKNOWN_AGE_SECONDS - 1));
-+    if (ownPosition && isFresh(*ownPosition, now.utc))
-+        describeDistance(view, *ownPosition, entry.position);
++    if (ownPosition && isFresh(*ownPosition, now.utc)) {
++        const auto navigation =
++            navigate({ownPosition->latitudeI, ownPosition->longitudeI}, {entry.position.latitudeI, entry.position.longitudeI});
++        view.hasDistance = navigation.hasDistance;
++        view.distanceMeters = navigation.distanceMeters;
++        view.direction = navigation.direction;
++    }
 +    return view;
 +}
 +
 +} // namespace graphics::PagerFamilyLocationData
 diff --git a/src/graphics/PagerFamilyLocationData.h b/src/graphics/PagerFamilyLocationData.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..390d93eb260c53ed6c4c5bcc15d81c63e2b1f347
+index 0000000000000000000000000000000000000000..ad49698933cb86bc44caabc55b1360e09c27b598
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocationData.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,84 @@
 +#pragma once
 +
 +#include <array>
@@ -4801,6 +5079,20 @@ index 0000000000000000000000000000000000000000..390d93eb260c53ed6c4c5bcc15d81c63
 +
 +namespace graphics::PagerFamilyLocationData
 +{
++
++struct Coordinates {
++    int32_t latitudeI;
++    int32_t longitudeI;
++};
++
++struct Navigation {
++    bool hasDistance = false;
++    uint32_t distanceMeters = 0;
++    const char *direction = "";
++};
++
++bool validCoordinates(Coordinates coordinates);
++Navigation navigate(Coordinates from, Coordinates to);
 +
 +constexpr std::size_t MAX_LOCATIONS = 12;
 +constexpr uint32_t FRESH_SECONDS = 300;
@@ -5072,10 +5364,21 @@ index 13f98299f93d8d3dddcdf014d1dd666591c73c0e..1dfa3b79d0e8244d4c5761086482f0ab
              // parsing was successful, print for debugging
              printPacket("reprocessPacket(DUP)", p);
 diff --git a/src/mesh/NodeDB.cpp b/src/mesh/NodeDB.cpp
-index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..79013f0f6c461d50bfc6ae5b057db4c6f3f504fc 100644
+index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..49ef0c4e20654441f9e577b00b4cf46ea008aaae 100644
 --- a/src/mesh/NodeDB.cpp
 +++ b/src/mesh/NodeDB.cpp
-@@ -309,6 +309,12 @@ NodeDB::NodeDB()
+@@ -32,6 +32,10 @@
+ #include <power/PowerHAL.h>
+ #include <vector>
+ 
++#ifdef PAGER_FAMILY_UI
++#include "graphics/PagerFamilyHomeStore.h"
++#endif
++
+ #ifdef ARCH_ESP32
+ #if HAS_WIFI
+ #include "mesh/wifi/WiFiAPClient.h"
+@@ -309,6 +313,12 @@ NodeDB::NodeDB()
      meshtastic_NodeInfoLite *info = getOrCreateMeshNode(getNodeNum());
      info->user = TypeConversions::ConvertToUserLite(owner);
      info->has_user = true;
@@ -5088,7 +5391,7 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..79013f0f6c461d50bfc6ae5b057db4c6
  
      // If node database has not been saved for the first time, save it now
  #ifdef FSCom
-@@ -433,7 +439,7 @@ NodeDB::NodeDB()
+@@ -433,7 +443,7 @@ NodeDB::NodeDB()
  #ifdef USERPREFS_FIRMWARE_EDITION
      myNodeInfo.firmware_edition = USERPREFS_FIRMWARE_EDITION;
  #endif
@@ -5097,7 +5400,36 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..79013f0f6c461d50bfc6ae5b057db4c6
      if (myNodeInfo.reboot_count == 1) { // Check if First boot ever or after Factory Reset.
          meshtastic_Position fixedGPS = meshtastic_Position_init_default;
  #ifdef USERPREFS_FIXED_GPS_LAT
-@@ -1076,10 +1082,17 @@ void NodeDB::removeNodeByNum(NodeNum nodeNum)
+@@ -509,6 +519,12 @@ void NodeDB::resetRadioConfig(bool is_fresh_install)
+ bool NodeDB::factoryReset(bool eraseBleBonds)
+ {
+     LOG_INFO("Perform factory reset!");
++#ifdef PAGER_FAMILY_UI
++    if (!graphics::PagerFamilyHomeStore::reset() && !eraseBleBonds) {
++        LOG_ERROR("Could not clear saved Home");
++        return false;
++    }
++#endif
+     // first, remove the "/prefs" (this removes most prefs)
+     spiLock->lock();
+     rmDir("/prefs"); // this uses spilock internally...
+@@ -540,8 +556,15 @@ bool NodeDB::factoryReset(bool eraseBleBonds)
+         LOG_INFO("Erase BLE bonds");
+ #ifdef ARCH_ESP32
+         // This will erase what's in NVS including ssl keys, persistent variables and ble pairing
++#ifdef PAGER_FAMILY_UI
++        if (nvs_flash_erase() != ESP_OK) {
++            LOG_ERROR("Could not erase device NVS");
++            return false;
++        }
++#else
+         nvs_flash_erase();
+ #endif
++#endif
+ #ifdef ARCH_NRF52
+         LOG_INFO("Clear bluetooth bonds!");
+         bond_print_list(BLE_GAP_ROLE_PERIPH);
+@@ -1076,10 +1099,17 @@ void NodeDB::removeNodeByNum(NodeNum nodeNum)
  void NodeDB::clearLocalPosition()
  {
      meshtastic_NodeInfoLite *node = getMeshNode(nodeDB->getNodeNum());
@@ -5115,7 +5447,7 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..79013f0f6c461d50bfc6ae5b057db4c6
      setLocalPosition(meshtastic_Position_init_default);
      localPositionUpdatedSinceBoot = false;
  }
-@@ -1713,6 +1726,10 @@ size_t NodeDB::getNumOnlineMeshNodes(bool localOnly)
+@@ -1713,6 +1743,10 @@ size_t NodeDB::getNumOnlineMeshNodes(bool localOnly)
   */
  void NodeDB::updatePosition(uint32_t nodeId, const meshtastic_Position &p, RxSource src)
  {
@@ -5126,7 +5458,7 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..79013f0f6c461d50bfc6ae5b057db4c6
      meshtastic_NodeInfoLite *info = getOrCreateMeshNode(nodeId);
      if (!info) {
          return;
-@@ -1736,7 +1753,11 @@ void NodeDB::updatePosition(uint32_t nodeId, const meshtastic_Position &p, RxSou
+@@ -1736,7 +1770,11 @@ void NodeDB::updatePosition(uint32_t nodeId, const meshtastic_Position &p, RxSou
          // recorded based on the packet rxTime
          //
          // FIXME perhaps handle RX_SRC_USER separately?
@@ -5401,7 +5733,7 @@ index 96818339c24d50c43932c0228570726ef715443c..078be1b996c302e7fde4881696b5b1a4
      // Even ignored packets get logged in the trace
      p->rx_time = getValidTime(RTCQualityFromNet); // store the arrival timestamp for the phone
 diff --git a/src/modules/AdminModule.cpp b/src/modules/AdminModule.cpp
-index 6c8438bbb76a1933bc41093793789428058cc084..245b81e8a218f867495a35017f833717e94709fd 100644
+index 6c8438bbb76a1933bc41093793789428058cc084..5059edd0739261217e2a1668556dcbaadad1cbe9 100644
 --- a/src/modules/AdminModule.cpp
 +++ b/src/modules/AdminModule.cpp
 @@ -14,6 +14,9 @@
@@ -5414,7 +5746,29 @@ index 6c8438bbb76a1933bc41093793789428058cc084..245b81e8a218f867495a35017f833717
  #include "main.h"
  #ifdef ARCH_NRF52
  #include "main.h"
-@@ -417,6 +420,9 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
+@@ -297,15 +300,18 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
+     case meshtastic_AdminMessage_factory_reset_config_tag: {
+         disableBluetooth();
+         LOG_INFO("Initiate factory config reset");
+-        nodeDB->factoryReset();
+-        LOG_INFO("Factory config reset finished, rebooting soon");
++        if (nodeDB->factoryReset())
++            LOG_INFO("Factory config reset finished, rebooting soon");
++        else
++            sendWarningAndLog("Factory config reset could not clear saved Home");
+         reboot(DEFAULT_REBOOT_SECONDS);
+         break;
+     }
+     case meshtastic_AdminMessage_factory_reset_device_tag: {
+         disableBluetooth();
+         LOG_INFO("Initiate full factory reset");
+-        nodeDB->factoryReset(true);
++        if (!nodeDB->factoryReset(true))
++            sendWarningAndLog("Factory device reset could not erase storage");
+         reboot(DEFAULT_REBOOT_SECONDS);
+         break;
+     }
+@@ -417,6 +423,9 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
      }
  
      case meshtastic_AdminMessage_set_fixed_position_tag: {
@@ -5424,7 +5778,7 @@ index 6c8438bbb76a1933bc41093793789428058cc084..245b81e8a218f867495a35017f833717
          LOG_INFO("Client received set_fixed_position command");
          meshtastic_NodeInfoLite *node = nodeDB->getMeshNode(nodeDB->getNodeNum());
          node->has_position = true;
-@@ -429,6 +435,7 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
+@@ -429,6 +438,7 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
              gps->enable();
          // Send our new fixed position to the mesh for good measure
          positionModule->sendOurPosition();
@@ -5432,7 +5786,7 @@ index 6c8438bbb76a1933bc41093793789428058cc084..245b81e8a218f867495a35017f833717
  #endif
          break;
      }
-@@ -953,6 +960,9 @@ bool AdminModule::handleSetModuleConfig(const meshtastic_ModuleConfig &c)
+@@ -953,6 +963,9 @@ bool AdminModule::handleSetModuleConfig(const meshtastic_ModuleConfig &c)
          LOG_INFO("Set module config: External Notification");
          moduleConfig.has_external_notification = true;
          moduleConfig.external_notification = c.payload_variant.external_notification;
@@ -13122,3 +13476,277 @@ index ae769dff85648c241c4ee41d35a7e2e41618a9c9..7f2d5c96ec564598fde94510d3e89841
 -};
 \ No newline at end of file
 +};
+diff --git a/src/graphics/PagerFamilyHome.cpp b/src/graphics/PagerFamilyHome.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..d74a341a8b1a6d20a062cb045d4ddf2ad26cedf5
+--- /dev/null
++++ b/src/graphics/PagerFamilyHome.cpp
+@@ -0,0 +1,75 @@
++#include "configuration.h"
++
++#ifdef PAGER_FAMILY_UI
++
++#include "gps/GPS.h"
++#include "graphics/PagerFamilyHome.h"
++#include "graphics/PagerFamilyHomeStore.h"
++#include "graphics/PagerFamilyLocationData.h"
++
++namespace graphics::PagerFamilyHome
++{
++namespace
++{
++
++namespace Data = PagerFamilyLocationData;
++namespace Store = PagerFamilyHomeStore;
++
++constexpr uint32_t NEAR_HOME_METERS = 15;
++
++Fix localFix(Data::Position &position)
++{
++    if (getFamilyGpsAvailability() == FamilyGpsAvailability::Disabled)
++        return Fix::Disabled;
++    bool stale = false;
++    if (!getFamilyGpsFix(position.latitudeI, position.longitudeI, position.sampleUtc, &stale))
++        return stale ? Fix::Stale : Fix::NoFix;
++    if (!Data::validCoordinates({position.latitudeI, position.longitudeI}))
++        return Fix::NoFix;
++    return Data::isFresh(position, getFamilyGpsTime()) ? Fix::Ready : Fix::Stale;
++}
++
++} // namespace
++
++Status view()
++{
++    Status status;
++    Store::Coordinates home{};
++    status.saved = Store::read(home) && Data::validCoordinates({home.latitudeI, home.longitudeI});
++    Data::Position current{};
++    status.fix = localFix(current);
++    if (status.saved && status.fix == Fix::Ready) {
++        const auto navigation = Data::navigate({current.latitudeI, current.longitudeI}, {home.latitudeI, home.longitudeI});
++        status.hasDistance = navigation.hasDistance;
++        status.distanceMeters = navigation.distanceMeters;
++        status.nearby = navigation.hasDistance && navigation.distanceMeters <= NEAR_HOME_METERS;
++        if (!status.nearby)
++            status.direction = navigation.direction;
++    }
++    return status;
++}
++
++SaveResult saveCurrent()
++{
++    Data::Position current{};
++    switch (localFix(current)) {
++    case Fix::NoFix:
++        return SaveResult::NoFix;
++    case Fix::Stale:
++        return SaveResult::Stale;
++    case Fix::Disabled:
++        return SaveResult::Disabled;
++    case Fix::Ready:
++        return Store::write({current.latitudeI, current.longitudeI}) ? SaveResult::Saved : SaveResult::Failed;
++    }
++    return SaveResult::Failed;
++}
++
++bool clear()
++{
++    return Store::clear();
++}
++
++} // namespace graphics::PagerFamilyHome
++
++#endif
+diff --git a/src/graphics/PagerFamilyHome.h b/src/graphics/PagerFamilyHome.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd2aee49a55c47a97f8efcb17ff7899989e2cf6b
+--- /dev/null
++++ b/src/graphics/PagerFamilyHome.h
+@@ -0,0 +1,28 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++#include <cstdint>
++
++namespace graphics::PagerFamilyHome
++{
++
++enum class Fix { NoFix, Stale, Disabled, Ready };
++enum class SaveResult { Saved, NoFix, Stale, Disabled, Failed };
++
++struct Status {
++    bool saved = false;
++    Fix fix = Fix::NoFix;
++    bool hasDistance = false;
++    bool nearby = false;
++    uint32_t distanceMeters = 0;
++    const char *direction = "";
++};
++
++Status view();
++SaveResult saveCurrent();
++bool clear();
++
++} // namespace graphics::PagerFamilyHome
++
++#endif
+diff --git a/src/graphics/PagerFamilyHomeStore.cpp b/src/graphics/PagerFamilyHomeStore.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..a3b10ca6e2ed3fa8b8abeb70fb24394a4d1d56a2
+--- /dev/null
++++ b/src/graphics/PagerFamilyHomeStore.cpp
+@@ -0,0 +1,102 @@
++#ifdef PAGER_FAMILY_UI
++
++#include "PagerFamilyHomeStore.h"
++#include "concurrency/LockGuard.h"
++#include <nvs.h>
++
++namespace graphics::PagerFamilyHomeStore
++{
++namespace
++{
++
++constexpr char storageNamespace[] = "pager-home";
++constexpr char storageKey[] = "point";
++constexpr uint32_t validFormat = 0x314d4f48; // HOM1
++
++struct Record {
++    uint32_t format;
++    Coordinates coordinates;
++};
++
++static_assert(sizeof(Record) == 12);
++
++bool resetting = false;
++
++concurrency::Lock &storageLock()
++{
++    static concurrency::Lock lock;
++    return lock;
++}
++
++bool validCoordinates(const Coordinates &coordinates)
++{
++    return coordinates.latitudeI >= -900000000 && coordinates.latitudeI <= 900000000 && coordinates.longitudeI >= -1800000000 &&
++           coordinates.longitudeI <= 1800000000;
++}
++
++bool eraseRecord()
++{
++    nvs_handle_t settings;
++    const auto opened = nvs_open(storageNamespace, NVS_READONLY, &settings);
++    if (opened == ESP_ERR_NVS_NOT_FOUND)
++        return true;
++    if (opened != ESP_OK)
++        return false;
++    nvs_close(settings);
++
++    if (nvs_open(storageNamespace, NVS_READWRITE, &settings) != ESP_OK)
++        return false;
++    const auto erased = nvs_erase_key(settings, storageKey);
++    const bool cleared = erased == ESP_ERR_NVS_NOT_FOUND || (erased == ESP_OK && nvs_commit(settings) == ESP_OK);
++    nvs_close(settings);
++    return cleared;
++}
++
++} // namespace
++
++bool read(Coordinates &coordinates)
++{
++    concurrency::LockGuard guard(&storageLock());
++    nvs_handle_t settings;
++    if (resetting || nvs_open(storageNamespace, NVS_READONLY, &settings) != ESP_OK)
++        return false;
++
++    Record record{};
++    size_t size = sizeof(record);
++    const auto result = nvs_get_blob(settings, storageKey, &record, &size);
++    nvs_close(settings);
++    if (result != ESP_OK || size != sizeof(record) || record.format != validFormat || !validCoordinates(record.coordinates))
++        return false;
++    coordinates = record.coordinates;
++    return true;
++}
++
++bool write(const Coordinates &coordinates)
++{
++    concurrency::LockGuard guard(&storageLock());
++    nvs_handle_t settings;
++    if (resetting || !validCoordinates(coordinates) || nvs_open(storageNamespace, NVS_READWRITE, &settings) != ESP_OK)
++        return false;
++
++    const Record record{validFormat, coordinates};
++    const bool saved = nvs_set_blob(settings, storageKey, &record, sizeof(record)) == ESP_OK && nvs_commit(settings) == ESP_OK;
++    nvs_close(settings);
++    return saved;
++}
++
++bool clear()
++{
++    concurrency::LockGuard guard(&storageLock());
++    return eraseRecord();
++}
++
++bool reset()
++{
++    concurrency::LockGuard guard(&storageLock());
++    resetting = true;
++    return eraseRecord();
++}
++
++} // namespace graphics::PagerFamilyHomeStore
++
++#endif
+diff --git a/src/graphics/PagerFamilyHomeStore.h b/src/graphics/PagerFamilyHomeStore.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..418a6066bfcf8a1875ec5ef90d48c02f933cd2d0
+--- /dev/null
++++ b/src/graphics/PagerFamilyHomeStore.h
+@@ -0,0 +1,20 @@
++#pragma once
++
++#include <cstdint>
++
++namespace graphics::PagerFamilyHomeStore
++{
++
++struct Coordinates {
++    int32_t latitudeI;
++    int32_t longitudeI;
++};
++
++bool read(Coordinates &coordinates);
++bool write(const Coordinates &coordinates);
++bool clear();
++
++// Clear the saved Home and prevent writes during the countdown to reboot.
++bool reset();
++
++} // namespace graphics::PagerFamilyHomeStore
+diff --git a/src/modules/SystemCommandsModule.cpp b/src/modules/SystemCommandsModule.cpp
+index 7e07414cd025aad6c23f5603cc509a516741fad4..0f1ce052c6430761c375dbf789261e2da66f8c26 100644
+--- a/src/modules/SystemCommandsModule.cpp
++++ b/src/modules/SystemCommandsModule.cpp
+@@ -116,16 +116,16 @@ int SystemCommandsModule::handleInputEvent(const InputEvent *event)
+         shutdownAtMsec = millis();
+         return true;
+     // factory reset
+-    case INPUT_BROKER_FACTORY_RST:
++    case INPUT_BROKER_FACTORY_RST: {
+         disableBluetooth();
+         LOG_INFO("Initiate full factory reset");
+-        nodeDB->factoryReset(true);
+-        // reboot(DEFAULT_REBOOT_SECONDS);
++        const bool reset = nodeDB->factoryReset(true);
+         LOG_INFO("Reboot in %d seconds", DEFAULT_REBOOT_SECONDS);
+         if (screen)
+-            screen->showSimpleBanner("Rebooting...", 0); // stays on screen
++            screen->showSimpleBanner(reset ? "Rebooting..." : "Reset failed\nRebooting...", 0);
+         rebootAtMsec = (DEFAULT_REBOOT_SECONDS < 0) ? 0 : (millis() + DEFAULT_REBOOT_SECONDS * 1000);
+         return true;
++    }
+ 
+     default:
+         // No other input events handled here

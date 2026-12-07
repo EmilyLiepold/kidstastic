@@ -2,6 +2,7 @@
 #include "graphics/PagerFamilyAlerts.h"
 #include "graphics/PagerFamilyChatView.h"
 #include "graphics/PagerFamilyEmoji.h"
+#include "graphics/PagerFamilyHome.h"
 #include "graphics/PagerFamilyLocation.h"
 #include "graphics/PagerFamilyReminder.h"
 #include "graphics/PagerFamilyUI.h"
@@ -28,6 +29,7 @@ using namespace graphics::PagerFamilyChatView;
 namespace ui = graphics::PagerFamilyUI;
 namespace alerts = graphics::PagerFamilyAlerts;
 namespace emoji = graphics::PagerFamilyEmoji;
+namespace home = graphics::PagerFamilyHome;
 namespace location = graphics::PagerFamilyLocation;
 namespace reminder = graphics::PagerFamilyReminder;
 
@@ -138,6 +140,51 @@ location::ReceiveStatus location::receiveStatus()
     return receiveState;
 }
 
+home::Fix localHomeFix = home::Fix::NoFix;
+int savedHomeRevision = 0;
+int homeSaveCalls = 0;
+int homeClearCalls = 0;
+bool homeSaveFails = false;
+bool homeClearFails = false;
+uint32_t homeRangeMeters = 0;
+
+home::Status home::view()
+{
+    const bool saved = savedHomeRevision != 0;
+    const bool distance = saved && localHomeFix == Fix::Ready;
+    const bool nearby = distance && homeRangeMeters <= 15;
+    return {saved, localHomeFix, distance, nearby, distance ? homeRangeMeters : 0, distance && !nearby ? "NW" : ""};
+}
+
+home::SaveResult home::saveCurrent()
+{
+    ++homeSaveCalls;
+    switch (localHomeFix) {
+    case Fix::NoFix:
+        return SaveResult::NoFix;
+    case Fix::Stale:
+        return SaveResult::Stale;
+    case Fix::Disabled:
+        return SaveResult::Disabled;
+    case Fix::Ready:
+        if (homeSaveFails)
+            return SaveResult::Failed;
+        savedHomeRevision = homeSaveCalls;
+        homeRangeMeters = 0;
+        return SaveResult::Saved;
+    }
+    return SaveResult::Failed;
+}
+
+bool home::clear()
+{
+    ++homeClearCalls;
+    if (homeClearFails)
+        return false;
+    savedHomeRevision = 0;
+    return true;
+}
+
 struct FrameSnapshot {
     Page page{};
     std::deque<ChatMessage> messages;
@@ -162,6 +209,10 @@ struct FrameSnapshot {
     location::ReceiveStatus receiveStatus = location::ReceiveStatus::Waiting;
     size_t emojiPage = 0;
     bool emojiFull = false;
+    graphics::PagerFamilyHome::Status home{};
+    std::string homeDistance;
+    HomeAction homeAction = HomeAction::Save;
+    HomeIssue homeIssue = HomeIssue::None;
 } snapshot;
 
 namespace graphics::PagerFamilyChatView
@@ -191,7 +242,8 @@ int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
                 frame.scrollY, maxScroll, frame.followLatest, frame.unread, frame.sendFailed,
                 frame.alertMode, frame.settingsFailed, frame.batteryPercent, frame.charging, frame.shareLocation, frame.location,
                 frame.locations ? *frame.locations : std::vector<LocationRow>{}, frame.ownLocationFresh, frame.gpsFixAgeMs,
-                frame.locationTimeReady, frame.receiveStatus, frame.emojiPage, frame.emojiFull};
+                frame.locationTimeReady, frame.receiveStatus, frame.emojiPage, frame.emojiFull,
+                frame.home, frame.homeDistance, frame.homeAction, frame.homeIssue};
     return maxScroll;
 }
 }
@@ -1277,6 +1329,7 @@ void checkFindFamily()
 #ifndef CONTROLLER_ONLY
     assert(textPosition("No Family locations yet", FONT_MEDIUM_LOCAL));
     assert(textPosition("Share a location from another Family radio.", FONT_SMALL_LOCAL));
+    assert(textPosition("Head to your agreed meetup spot.", FONT_SMALL_LOCAL, secondaryInk));
     assert(textPosition("No current GPS fix", FONT_SMALL_LOCAL));
     assert(textPosition("Find Family", FONT_LARGE_LOCAL, ink));
 #endif
@@ -1355,6 +1408,7 @@ void checkFindFamily()
     const auto historicalRange = textPosition("952 m N", FONT_LARGE_LOCAL);
     const auto lastReport = textPosition("Last report", FONT_SMALL_LOCAL);
     const auto staleAge = textPosition("Stale | 10 min ago", FONT_SMALL_LOCAL);
+    assert(!textPosition("Head to your agreed meetup spot.", FONT_SMALL_LOCAL, secondaryInk));
     assert(alex && range && alex->x < 50 && range->x > 300 && range->y >= 48 && range->y < 70);
     assert(staleRange && historicalRange && range->y < staleRange->y && staleRange->y < historicalRange->y);
     assert(lastReport && staleAge && lastReport->x > 300 && staleAge->x < 50);
@@ -1427,6 +1481,194 @@ void checkFindFamily()
     db.nodes.resize(previousNodeCount);
     ownFresh = false;
     receiveState = location::ReceiveStatus::Waiting;
+}
+
+void checkHome()
+{
+    freshChat();
+    sharing = false;
+    findingChanges.clear();
+    const auto sentBefore = fakeCanned.sent.size();
+    const auto attachmentsBefore = attachments;
+    const auto radioQueriesBefore = radioQueries.size();
+    assert(!snapshot.home.saved && homeSaveCalls == 0 && homeClearCalls == 0);
+
+    select();
+    next(static_cast<int>(ReplyOption::Settings));
+    draw(Page::Reply);
+    assert(snapshot.selected == static_cast<int>(ReplyOption::Settings));
+    select();
+    draw(Page::Settings);
+    assert(findingChanges.empty());
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Settings", FONT_LARGE_LOCAL));
+    assert(textPosition("Home", FONT_MEDIUM_LOCAL));
+#endif
+    select();
+    draw(Page::Home);
+    assert(!snapshot.home.saved && snapshot.selected == 0 && findingChanges == std::vector<bool>{true});
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Save current location", FONT_MEDIUM_LOCAL));
+    writePreview("home-unset.ppm");
+#endif
+    select();
+    draw(Page::Home);
+    assert(snapshot.homeIssue == HomeIssue::NoFix && homeSaveCalls == 0);
+    localHomeFix = home::Fix::Stale;
+    select();
+    draw(Page::Home);
+    assert(snapshot.homeIssue == HomeIssue::Stale && homeSaveCalls == 0);
+    localHomeFix = home::Fix::Disabled;
+    select();
+    draw(Page::Home);
+    assert(snapshot.homeIssue == HomeIssue::GpsDisabled && homeSaveCalls == 0);
+
+    localHomeFix = home::Fix::Ready;
+    const auto opened = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, opened);
+    draw(Page::HomeConfirm);
+    assert(snapshot.homeAction == HomeAction::Save && snapshot.selected == 0);
+    input(INPUT_BROKER_SELECT, 0, opened);
+    draw(Page::HomeConfirm);
+    next();
+    const auto beforePaint = PagerSelectPress::issue();
+    draw(Page::HomeConfirm);
+    assert(snapshot.selected == 1);
+    input(INPUT_BROKER_SELECT, 0, beforePaint);
+    input(INPUT_BROKER_SELECT);
+    draw(Page::HomeConfirm);
+    assert(homeSaveCalls == 0);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Home);
+    assert(!snapshot.home.saved && homeSaveCalls == 0);
+
+    const auto reviewHomeAction = [] {
+        select();
+        draw(Page::HomeConfirm);
+        assert(snapshot.selected == 0);
+        next();
+        draw(Page::HomeConfirm);
+        assert(snapshot.selected == 1);
+    };
+    reviewHomeAction();
+    localHomeFix = home::Fix::Stale;
+    select();
+    draw(Page::Home);
+    assert(!snapshot.home.saved && snapshot.homeIssue == HomeIssue::Stale && homeSaveCalls == 1);
+
+    localHomeFix = home::Fix::Ready;
+    homeSaveFails = true;
+    reviewHomeAction();
+    select();
+    draw(Page::Home);
+    assert(!snapshot.home.saved && snapshot.homeIssue == HomeIssue::SaveFailed && homeSaveCalls == 2);
+
+    homeSaveFails = false;
+    reviewHomeAction();
+    const auto savedBy = PagerSelectPress::issue();
+    input(INPUT_BROKER_SELECT, 0, savedBy);
+    draw(Page::Home);
+    assert(snapshot.home.saved && snapshot.home.nearby && savedHomeRevision == 3 && homeSaveCalls == 3);
+    input(INPUT_BROKER_SELECT, 0, savedBy);
+    draw(Page::HomeConfirm);
+    assert(snapshot.homeAction == HomeAction::Replace && snapshot.selected == 0 && homeSaveCalls == 3);
+    input(INPUT_BROKER_CANCEL);
+    draw(Page::Home);
+
+    homeRangeMeters = 320;
+    draw(Page::Home);
+    assert(snapshot.homeDistance == "320 m NW" && !snapshot.home.nearby);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Replace with current location", FONT_MEDIUM_LOCAL));
+#endif
+    localHomeFix = home::Fix::NoFix;
+    draw(Page::Home);
+    assert(snapshot.home.saved && !snapshot.home.hasDistance && snapshot.homeDistance.empty());
+
+    localHomeFix = home::Fix::Ready;
+    reviewHomeAction();
+    assert(snapshot.homeAction == HomeAction::Replace);
+    select();
+    draw(Page::Home);
+    assert(snapshot.home.saved && snapshot.home.nearby && savedHomeRevision == 4 && homeSaveCalls == 4);
+
+    input(INPUT_BROKER_BACK);
+    draw(Page::Settings);
+    assert((findingChanges == std::vector<bool>{true, false}));
+    input(INPUT_BROKER_BACK);
+    draw(Page::Reply);
+    previous(static_cast<int>(ReplyOption::Settings) - static_cast<int>(ReplyOption::FindFamily));
+    select();
+    meshtastic_NodeInfoLite mia;
+    mia.num = 14;
+    std::strcpy(mia.user.long_name, "Mia");
+    db.nodes.push_back(mia);
+    fixes = {{1, 18, false, true, 85, "NE"}, {14, 42, false, true, 250, "S"},
+             {15, 62, false, false, 0, ""}, {16, 93, false, false, 0, ""}};
+    homeRangeMeters = 320;
+    ownFresh = true;
+    draw(Page::FindFamily);
+    assert(snapshot.home.saved && snapshot.home.hasDistance && snapshot.locations.size() == 4);
+#ifndef CONTROLLER_ONLY
+    const auto pin = textPosition("Home", FONT_MEDIUM_LOCAL, ink);
+    const auto range = textPosition("320 m NW", FONT_LARGE_LOCAL, accentInk);
+    const auto peer = textPosition("Alex", FONT_MEDIUM_LOCAL, ink);
+    assert(pin && range && peer && pin->y < 90 && range->y < 90 && peer->y > 92);
+    assert(pixelAt(445, 67) == accentInk);
+    assert(!textPosition("No current GPS fix", FONT_SMALL_LOCAL));
+    writePreview("home-saved.ppm");
+#endif
+    localHomeFix = home::Fix::NoFix;
+    ownFresh = false;
+    draw(Page::FindFamily);
+    assert(snapshot.home.saved && !snapshot.home.hasDistance);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Seeking GPS", FONT_MEDIUM_LOCAL, peachInk));
+    assert(!textPosition("320 m NW", FONT_LARGE_LOCAL, accentInk));
+    assert(pixelAt(445, 67) == barInk);
+    writePreview("home-seeking.ppm");
+#endif
+    next(10);
+    draw(Page::FindFamily);
+    assert(snapshot.selected == 2 && findVisibleRows(snapshot.home.saved) == 2);
+    fixes.clear();
+    db.nodes.pop_back();
+    input(INPUT_BROKER_BACK);
+    draw(Page::Reply);
+    next(static_cast<int>(ReplyOption::Settings) - static_cast<int>(ReplyOption::FindFamily));
+    select();
+    draw(Page::Settings);
+    select();
+    draw(Page::Home);
+    assert(snapshot.home.saved && snapshot.selected == 0);
+
+    localHomeFix = home::Fix::NoFix;
+    next();
+    select();
+    draw(Page::HomeConfirm);
+    assert(snapshot.homeAction == HomeAction::Clear && snapshot.selected == 0);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Clear Home?", FONT_LARGE_LOCAL, ink));
+    assert(textPosition("Go back", FONT_MEDIUM_LOCAL, paper));
+    assert(textPosition("Clear Home", FONT_MEDIUM_LOCAL, ink));
+    writePreview("home-clear-confirm.ppm");
+#endif
+    select();
+    draw(Page::Home);
+    assert(snapshot.home.saved && homeClearCalls == 0);
+    homeClearFails = true;
+    reviewHomeAction();
+    select();
+    draw(Page::Home);
+    assert(snapshot.home.saved && snapshot.homeIssue == HomeIssue::ClearFailed && homeClearCalls == 1);
+    homeClearFails = false;
+    reviewHomeAction();
+    select();
+    draw(Page::Home);
+    assert(!snapshot.home.saved && snapshot.selected == 0 && homeClearCalls == 2);
+    assert(fakeCanned.sent.size() == sentBefore && attachments == attachmentsBefore && radioQueries.size() == radioQueriesBefore);
+    assert(!sharing);
+    freshChat();
 }
 
 void checkReminderVisibility()
@@ -1998,6 +2240,7 @@ int main()
     checkEdgePayloads();
     checkLocationControls();
     checkFindFamily();
+    checkHome();
     checkEmojiPicker();
     checkFullColorSurfaces();
     checkDeskChatColumns();

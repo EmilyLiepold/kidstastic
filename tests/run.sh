@@ -62,6 +62,11 @@ proto_flags=(-I "$source" -I "$source/mesh/generated" -I "$dependencies/Nanopb")
     "$source/graphics/PagerFamilyLocationData.cpp" "$tests/location-data/check.cpp" -o location-data
 ./location-data
 
+"$cxx" "${flags[@]}" -I "$tests/home/include" -I "$tests/alerts/include" -I "$source" \
+    "$source/graphics/PagerFamilyHome.cpp" "$source/graphics/PagerFamilyLocationData.cpp" "$tests/home/check.cpp" -o home
+./home
+bash "$tests/home-store/run.sh" "$firmware"
+
 stock_codec=("$source/graphics/PagerFamilyStockPosition.cpp" "$tests/stock-location/position-descriptor.cpp")
 nanopb_code=("$dependencies/Nanopb"/pb_{common,decode,encode}.c)
 "$cxx" "${flags[@]}" "${proto_flags[@]}" "$source/graphics/PagerFamilyLocationData.cpp" \
