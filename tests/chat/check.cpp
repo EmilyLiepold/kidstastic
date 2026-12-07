@@ -162,7 +162,7 @@ location::MemberWindow location::listWindow(FamilyMember *members, size_t capaci
         ++receiveQueries;
     return {fixes.size(), offset, count, ownFresh, sample.nowUtc != 0, fixes.empty() ? receiveState : ReceiveStatus::Waiting};
 }
-void location::setFinding(bool finding, bool) { findingChanges.push_back(finding); }
+void location::setFinding(bool finding) { findingChanges.push_back(finding); }
 home::Fix localHomeFix = home::Fix::NoFix;
 int savedHomeRevision = 0;
 int homeSaveCalls = 0;

@@ -64,8 +64,7 @@ FamilyGpsSnapshot getFamilyGpsSnapshot()
 // preview/send must enforce the age in addition to trusting availability.
 FamilyGpsSnapshot getFamilyGpsShareSnapshot() { return getFamilyGpsSnapshot(); }
 uint32_t getFamilyGpsTime() { return gpsUtc; }
-bool continuousTracking = false;
-void setFamilyGpsTracking(bool value, bool continuous) { tracking = value; continuousTracking = continuous; }
+void setFamilyGpsTracking(bool value) { tracking = value; }
 int64_t esp_timer_get_time() { return timerUs; }
 
 int Router::sendLocal(meshtastic_MeshPacket *packet, RxSource source)
@@ -155,9 +154,7 @@ void checkPreference()
     assert(!location::setShareEnabled(false) && location::shareEnabled() && Preferences::stored);
     Preferences::failWrite = false;
     location::setFinding(true);
-    assert(tracking && continuousTracking);
-    location::setFinding(true, false);
-    assert(tracking && !continuousTracking);
+    assert(tracking);
     location::setFinding(false);
     assert(!tracking);
 }

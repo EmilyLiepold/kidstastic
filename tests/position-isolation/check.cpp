@@ -1,5 +1,4 @@
 #include "gps/FamilyGpsFix.h"
-#include "gps/FamilyGpsPowerPolicy.h"
 #include "TinyGPS++.h"
 #include <atomic>
 #include <cassert>
@@ -41,8 +40,8 @@ class GPS : public concurrency::OSThread
     concurrency::Lock familyFixLock;
     FamilyGpsFix familyFix;
     FamilyRmcStatus familyRmc;
-    std::atomic<FamilyGpsDemand> familyTrackingRequested{FamilyGpsDemand::Idle};
-    FamilyGpsDemand familyDemand = FamilyGpsDemand::Idle;
+    std::atomic<bool> familyTrackingRequested{false};
+    bool familyTracking = false;
     bool familyFixUpdated = false;
     struct PublicPosition {
         int32_t latitude_i = 0;
@@ -66,7 +65,6 @@ struct PositionModule {
     bool ignoreRequest = false;
 };
 
-void setFamilyGpsTracking(bool tracking, bool continuous = true);
 #include "production.inc"
 
 static void feed(GPS &gps, const std::string &sentence, bool validChecksum = true)
@@ -115,15 +113,11 @@ int main()
     assert(concurrency::mainDelay.interrupts == 1 && receiver.tillRun(0) == 0);
     setFamilyGpsTracking(true);
     assert(concurrency::mainDelay.interrupts == 1);
-    receiver.familyDemand = FamilyGpsDemand::Navigate;
-    assert(receiver.tillRun(0) == 5000);
-    setFamilyGpsTracking(true, false);
-    assert(concurrency::mainDelay.interrupts == 2 && receiver.tillRun(0) == 0);
-    receiver.familyDemand = FamilyGpsDemand::Share;
+    receiver.familyTracking = true;
     assert(receiver.tillRun(0) == 5000);
     setFamilyGpsTracking(false);
-    assert(concurrency::mainDelay.interrupts == 3 && receiver.tillRun(0) == 0);
-    receiver.familyDemand = FamilyGpsDemand::Idle;
+    assert(concurrency::mainDelay.interrupts == 2 && receiver.tillRun(0) == 0);
+    receiver.familyTracking = false;
     gpsEnabled = false;
     setFamilyGpsTracking(true);
     assert(receiver.tillRun(0) == 5000);
