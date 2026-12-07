@@ -34,7 +34,9 @@ if "bool Screen::isFamilyFrameUncovered()" in screen:
 print(method(header, "void runNow()").replace("void runNow()", "void Screen::runNow()", 1))
 
 print("uint32_t Screen::step() {")
-print(section(screen, "#ifdef PAGER_FAMILY_UI\n    const bool wasCovered", "    // Switch to a low framerate"))
+refresh = screen.index("    const bool wasCovered")
+branch = screen.rindex("#ifdef PAGER_FAMILY_UI", 0, refresh)
+print(screen[branch:screen.index("    // Switch to a low framerate", refresh)])
 print(section(screen, "    const uint32_t normalDelay =", "\n}"))
 print("}")
 

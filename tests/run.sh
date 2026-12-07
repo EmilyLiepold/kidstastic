@@ -69,6 +69,9 @@ proto_flags=(-I "$source" -I "$source/mesh/generated" -I "$dependencies/Nanopb")
     "$source/graphics/PagerFamilyLocationData.cpp" "$tests/location-data/check.cpp" -o location-data
 ./location-data
 
+"$cxx" "${flags[@]}" -I "$source" "$source/graphics/PagerFamilyLocationData.cpp" "$tests/brightness/check.cpp" -o brightness
+./brightness
+
 "$cxx" "${flags[@]}" -I "$tests/home/include" -I "$tests/alerts/include" -I "$source" \
     "$source/graphics/PagerFamilyHome.cpp" "$source/graphics/PagerFamilyLocationData.cpp" "$tests/home/check.cpp" -o home
 ./home

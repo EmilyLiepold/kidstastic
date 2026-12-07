@@ -60,6 +60,9 @@ FamilyGpsSnapshot getFamilyGpsSnapshot()
     return sample;
 }
 
+// Deliberately leave the fake share snapshot able to report Ready beyond the limit:
+// preview/send must enforce the age in addition to trusting availability.
+FamilyGpsSnapshot getFamilyGpsShareSnapshot() { return getFamilyGpsSnapshot(); }
 uint32_t getFamilyGpsTime() { return gpsUtc; }
 void setFamilyGpsTracking(bool value) { tracking = value; }
 int64_t esp_timer_get_time() { return timerUs; }
@@ -238,6 +241,15 @@ meshtastic_MeshPacket checkSend(const CryptoKey &key)
     assert(location::shareAfterText(FAMILY, scope, 42) == ShareStatus::Stale);
     gpsUtc = UTC;
 
+    const auto originalAge = fixAgeMs;
+    gpsUtc = UTC + 120;
+    fixAgeMs = 120001;
+    bind(420, key);
+    assert(location::preview(FAMILY, &age) == ShareStatus::Stale && age == 120001);
+    assert(location::shareAfterText(FAMILY, scope, 420) == ShareStatus::Stale);
+    gpsUtc = UTC;
+    fixAgeMs = originalAge;
+
     bind(43, key);
     router = nullptr;
     assert(location::shareAfterText(FAMILY, scope, 43) == ShareStatus::Blocked);
@@ -279,8 +291,13 @@ meshtastic_MeshPacket checkSend(const CryptoKey &key)
     bind(50, key);
     assert(location::shareAfterText(FAMILY, scope + 1, 50) == ShareStatus::Blocked);
     assert(location::shareAfterText(FAMILY, scope, 51) == ShareStatus::Blocked);
+    fixAgeMs = 120000;
+    gpsUtc = UTC + 120;
+    assert(location::preview(FAMILY, &age) == ShareStatus::Ready && age == 120000);
     assert(location::shareAfterText(FAMILY, scope, 50) == ShareStatus::Queued);
     assert(location::shareAfterText(FAMILY, scope, 50) == ShareStatus::Blocked);
+    gpsUtc = UTC;
+    fixAgeMs = originalAge;
     assert(radio.sent.size() == 1 && radio.authorized);
     const auto packet = radio.sent.front();
     assert(packet.channel == FAMILY && packet.to == NODENUM_BROADCAST && packet.from == LOCAL_NODE);
@@ -438,6 +455,21 @@ void checkStockReceive(meshtastic_MeshPacket packet, const CryptoKey &key)
     gpsUtc = UTC;
     assert(location::listWindow(nullptr, 0, 0).timeReady);
     assert(memberCount() == 1); // The already-received report is usable once trusted UTC returns.
+    resetChannels(privateFixture(90));
+    resetChannels(key);
+
+    // This is the actual stock Position encoded in checkSend from a two-minute-old fix.
+    gpsUtc = UTC + 120;
+    location::receive(packet);
+    std::array<location::FamilyMember, 1> olderReport{};
+    bool localFixFresh = false;
+    assert(location::list(olderReport.data(), olderReport.size(), localFixFresh) == 1);
+    assert(olderReport[0].sender == packet.from && olderReport[0].reportAgeSeconds == 0 &&
+           olderReport[0].ageSeconds == 120);
+    timerUs += 4000000;
+    assert(location::list(olderReport.data(), olderReport.size(), localFixFresh) == 1 && olderReport[0].ageSeconds == 124);
+    timerUs -= 4000000;
+    gpsUtc = UTC;
     resetChannels(privateFixture(90));
     resetChannels(key);
 

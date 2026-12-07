@@ -7,6 +7,7 @@ import sys
 source = Path(sys.argv[1]) / "src"
 for filename, signature in (
     ("gps/GPS.cpp", "FamilyGpsSnapshot getFamilyGpsSnapshot("),
+    ("gps/GPS.cpp", "FamilyGpsSnapshot getFamilyGpsShareSnapshot("),
     ("gps/GPS.cpp", "void setFamilyGpsTracking("),
     ("gps/GPS.cpp", "long GPS::tillRun("),
     ("gps/GPS.cpp", "static int32_t toDegInt("),

@@ -1,20 +1,25 @@
 diff --git a/src/graphics/Screen.cpp b/src/graphics/Screen.cpp
-index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c17d6e9a0 100644
+index 39de336ea9c1d7d51b767d253acae2467c233eb0..9e477d4c56d498f476c949ad47c002bf0af3fc61 100644
 --- a/src/graphics/Screen.cpp
 +++ b/src/graphics/Screen.cpp
-@@ -29,6 +29,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
+@@ -29,6 +29,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
  #if HAS_SCREEN
  #include "EInkParallelDisplay.h"
  #include <OLEDDisplay.h>
 +#ifdef PAGER_FAMILY_UI
 +#include "PagerFamilyUI.h"
++#if defined(ST7796_CS)
++#include "PagerFamilyBrightness.h"
++#include "PowerStatus.h"
++#include "esp_timer.h"
 +#endif
- 
++#endif
+
  #include "DisplayFormatters.h"
  #include "TimeFormatters.h"
-@@ -513,7 +516,14 @@ void Screen::handleSetOn(bool on, FrameCallback einkScreensaver)
+@@ -513,7 +521,14 @@ void Screen::handleSetOn(bool on, FrameCallback einkScreensaver)
          return;
- 
+
      if (on != screenOn) {
 +#ifdef PAGER_FAMILY_UI
 +        graphics::PagerFamilyUI::setScreenAwake(on);
@@ -27,11 +32,60 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c
              LOG_INFO("Turn on screen");
              powerMon->setState(meshtastic_PowerMon_State_Screen_On);
  #ifdef T_WATCH_S3
-@@ -1001,7 +1011,20 @@ int32_t Screen::runOnce()
- 
+@@ -549,6 +564,9 @@ void Screen::handleSetOn(bool on, FrameCallback einkScreensaver)
+ #endif
+
+             dispdev->displayOn();
++#if defined(PAGER_FAMILY_UI) && defined(ST7796_CS)
++            refreshFamilyBrightness(true);
++#endif
+ #if defined(HELTEC_TRACKER_V1_X) || defined(HELTEC_WIRELESS_TRACKER_V2)
+             ui->init();
+ #endif
+@@ -640,6 +658,24 @@ void Screen::handleSetOn(bool on, FrameCallback einkScreensaver)
+     }
+ }
+
++#if defined(PAGER_FAMILY_UI) && defined(ST7796_CS)
++void Screen::refreshFamilyBrightness(bool force)
++{
++    const auto now = static_cast<uint64_t>(esp_timer_get_time()) / 1000;
++    if (!force && now < nextFamilyBrightnessPoll)
++        return;
++    // This runs only when the screen's existing loop is already awake.
++    nextFamilyBrightnessPoll = now + 500;
++    const int battery = powerStatus && powerStatus->getHasBattery() ? powerStatus->getBatteryChargePercent() : -1;
++    const auto state = PagerFamilyBrightness::update(now, battery <= 100 ? battery : -1);
++    const auto level = PagerFamilyBrightness::level(state.mode);
++    if (force || level != familyBrightnessLevel) {
++        familyBrightnessLevel = level;
++        static_cast<TFTDisplay *>(dispdev)->setDisplayBrightness(level);
++    }
++}
++#endif
++
+ void Screen::setup()
+ {
+
+@@ -693,7 +729,9 @@ void Screen::setup()
+     ui->getUiState()->userData = this;     // Allow static callbacks to access Screen instance
+
+     // Apply loaded brightness
+-#if defined(ST7789_CS)
++#if defined(PAGER_FAMILY_UI) && defined(ST7796_CS)
++    refreshFamilyBrightness(true);
++#elif defined(ST7789_CS)
+     static_cast<TFTDisplay *>(dispdev)->setDisplayBrightness(brightness);
+ #elif defined(USE_OLED) || defined(USE_SSD1306) || defined(USE_SH1106) || defined(USE_SH1107) || defined(USE_SPISSD1306)
+     dispdev->setBrightness(brightness);
+@@ -1001,7 +1039,23 @@ int32_t Screen::runOnce()
+
      // this must be before the frameState == FIXED check, because we always
      // want to draw at least one FIXED frame before doing forceDisplay
 +#ifdef PAGER_FAMILY_UI
++#if defined(ST7796_CS)
++    refreshFamilyBrightness();
++#endif
 +    const bool wasCovered = NotificationRenderer::isOverlayBannerShowing();
 +    updateFamilyInputFrame(wasCovered);
 +    const auto captureKeyboard = [] {
@@ -45,10 +99,10 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c
 +#else
      ui->update();
 +#endif
- 
+
      // Switch to a low framerate (to save CPU) when we are not in transition
      // but we should only call setTargetFPS when framestate changes, because
-@@ -1052,7 +1075,12 @@ int32_t Screen::runOnce()
+@@ -1052,7 +1106,12 @@ int32_t Screen::runOnce()
      // soon, otherwise just 1 fps (to save CPU) We also ask to be called twice
      // as fast as we really need so that any rounding errors still result with
      // the correct framerate
@@ -62,10 +116,10 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c
  }
 
  /* show a message that the SSL cert is being built
-@@ -1131,6 +1159,22 @@ void Screen::setFrames(FrameFocus focus)
+@@ -1131,6 +1190,22 @@ void Screen::setFrames(FrameFocus focus)
          return;
      }
- 
+
 +#ifdef PAGER_FAMILY_UI
 +    if (!error_code) {
 +        static FrameCallback familyFrames[] = {graphics::PagerFamilyUI::drawFrame};
@@ -85,7 +139,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c
      uint8_t originalPosition = ui->getUiState()->currentFrame;
      uint8_t previousFrameCount = framesetInfo.frameCount;
      FramesetInfo fsi; // Location of specific frames, for applying focus parameter
-@@ -1620,12 +1664,49 @@ void Screen::setFastFramerate()
+@@ -1620,12 +1695,49 @@ void Screen::setFastFramerate()
      runASAP = true;
  }
 
@@ -136,7 +190,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c
          }
          nodeDB->updateGUI = false;
          break;
-@@ -1790,6 +1871,11 @@ int Screen::handleUIFrameEvent(const UIFrameEvent *event)
+@@ -1790,6 +1902,11 @@ int Screen::handleUIFrameEvent(const UIFrameEvent *event)
 
          // Regenerate the frameset, while attempting to maintain focus on the current frame
          else if (event->action == UIFrameEvent::Action::REGENERATE_FRAMESET_BACKGROUND) {
@@ -148,7 +202,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c
              setFrames(FOCUS_PRESERVE);
          }
 
-@@ -1801,7 +1887,9 @@ int Screen::handleUIFrameEvent(const UIFrameEvent *event)
+@@ -1801,7 +1918,9 @@ int Screen::handleUIFrameEvent(const UIFrameEvent *event)
          // Jump directly to the Text Message screen
          else if (event->action == UIFrameEvent::Action::SWITCH_TO_TEXTMESSAGE) {
              setFrames(FOCUS_PRESERVE); // preserve current frame ordering
@@ -158,7 +212,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c
              setFastFramerate(); // force redraw ASAP
          }
      }
-@@ -1833,7 +1921,11 @@ int Screen::handleInputEvent(const InputEvent *event)
+@@ -1833,7 +1952,11 @@ int Screen::handleInputEvent(const InputEvent *event)
  #endif
      if (NotificationRenderer::isOverlayBannerShowing()) {
          NotificationRenderer::inEvent = *event;
@@ -170,7 +224,7 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c
          ui->setOverlays(overlays, sizeof(overlays) / sizeof(overlays[0]));
          setFastFramerate(); // Draw ASAP
          ui->update();
-@@ -1841,6 +1933,12 @@ int Screen::handleInputEvent(const InputEvent *event)
+@@ -1841,6 +1964,12 @@ int Screen::handleInputEvent(const InputEvent *event)
          menuHandler::handleMenuSwitch(dispdev);
          return 0;
      }
@@ -182,19 +236,19 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c
 +#else
      // UP/DOWN in message screen scrolls through message threads
      if (ui->getUiState()->currentFrame == framesetInfo.positions.textMessage) {
- 
-@@ -2010,6 +2108,7 @@ int Screen::handleInputEvent(const InputEvent *event)
+
+@@ -2010,6 +2139,7 @@ int Screen::handleInputEvent(const InputEvent *event)
          }
      }
- 
+
 +#endif
      return 0;
  }
- 
-@@ -2034,6 +2133,13 @@ bool Screen::isOverlayBannerShowing()
+
+@@ -2034,6 +2164,13 @@ bool Screen::isOverlayBannerShowing()
      return NotificationRenderer::isOverlayBannerShowing();
  }
- 
+
 +#ifdef PAGER_FAMILY_UI
 +bool Screen::isFamilyFrameActive() const
 +{
@@ -203,10 +257,10 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..932a79a1fe66c835a794ef2c2e1f867c
 +#endif
 +
  } // namespace graphics
- 
+
  #else
 diff --git a/src/graphics/TFTDisplay.cpp b/src/graphics/TFTDisplay.cpp
-index ea700ef3eb966e68a2d34ab05763705197f1155d..42697cac6236c401b9c61b7a09776935422585ce 100644
+index ea700ef3eb966e68a2d34ab05763705197f1155d..9a0637b6f6a8a4d16039ba83a974904124f006b2 100644
 --- a/src/graphics/TFTDisplay.cpp
 +++ b/src/graphics/TFTDisplay.cpp
 @@ -632,6 +632,10 @@ class LGFX : public lgfx::LGFX_Device
@@ -223,7 +277,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..42697cac6236c401b9c61b7a09776935
 @@ -1154,6 +1158,16 @@ static LGFX *tft = nullptr;
  #include "TFTDisplay.h"
  #include <SPI.h>
- 
+
 +#ifdef T_LORA_PAGER
 +#include "PagerMonoDisplay.h"
 +#endif
@@ -238,7 +292,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..42697cac6236c401b9c61b7a09776935
  #include "unPhone.h"
  extern unPhone unphone;
 @@ -1195,6 +1209,10 @@ TFTDisplay::TFTDisplay(uint8_t address, int sda, int scl, OLEDDISPLAY_GEOMETRY g
- 
+
  TFTDisplay::~TFTDisplay()
  {
 +#ifdef PAGER_FAMILY_UI
@@ -251,7 +305,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..42697cac6236c401b9c61b7a09776935
 @@ -1202,14 +1220,68 @@ TFTDisplay::~TFTDisplay()
      }
  }
- 
+
 +#ifdef PAGER_FAMILY_UI
 +// LovyanGFX may read up to a 32-bit boundary for a short SPI register write.
 +// Reserve one trailing RGB565 word for a narrow window at the bottom right.
@@ -313,7 +367,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..42697cac6236c401b9c61b7a09776935
 +#else
      if (fromBlank)
          tft->fillScreen(TFT_BLACK);
- 
+
 -    concurrency::LockGuard g(spiLock);
 -
      uint32_t x, y;
@@ -340,6 +394,16 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..42697cac6236c401b9c61b7a09776935
          // LOG_DEBUG("Display on");
          backlightEnable->set(true);
  #if ARCH_PORTDUINO
+@@ -1373,7 +1452,8 @@ void TFTDisplay::sendCommand(uint8_t com)
+ #endif
+ #if defined(RAK14014) || defined(HELTEC_MESH_NODE_T096) || defined(HELTEC_MESH_NODE_T1)
+ #elif !defined(M5STACK) && !defined(ST7789_CS) &&                                                                                \
+-    !defined(HACKADAY_COMMUNICATOR) // T-Deck gets brightness set in Screen.cpp in the handleSetOn function
++    !defined(HACKADAY_COMMUNICATOR) && !(defined(PAGER_FAMILY_UI) && defined(ST7796_CS))
++        // T-Deck and Kidstastic apply the selected brightness in Screen::handleSetOn.
+         tft->setBrightness(172);
+ #endif
+         break;
 diff --git a/src/graphics/TFTDisplay.h b/src/graphics/TFTDisplay.h
 index a64922d23abfc06d206cd0f430dd185b18d61c39..395dea58e4237fbad041c6c454f5efc75a1b5807 100644
 --- a/src/graphics/TFTDisplay.h
@@ -1671,10 +1735,10 @@ index 0000000000000000000000000000000000000000..6c9d75b6388e98d3e4324a9d1044159e
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.cpp b/src/graphics/PagerFamilyChatView.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..5af82d0b3768b47f00069baf3a97d3c69ef6538a
+index 0000000000000000000000000000000000000000..a251af5acc198e902323a3a5760853a66e5a4442
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.cpp
-@@ -0,0 +1,1236 @@
+@@ -0,0 +1,1262 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -2620,8 +2684,31 @@ index 0000000000000000000000000000000000000000..5af82d0b3768b47f00069baf3a97d3c6
 +{
 +    titleBar(canvas, u"Settings");
 +    menuRow(canvas, 0, u"Home", frame.selected == 0);
++    menuRow(canvas, 1, u"Brightness", frame.selected == 1);
 +    footer(canvas);
-+    footerControls(canvas, false, Backspace::Return);
++    footerControls(canvas, true, Backspace::Return);
++}
++
++void paintBrightness(Canvas &canvas, const Frame &frame)
++{
++    using namespace PagerFamilyBrightness;
++    titleBar(canvas, u"Brightness");
++    menuRow(canvas, 0, u"Low", frame.selected == 0, frame.brightnessMode == Mode::Low);
++    menuRow(canvas, 1, u"Normal", frame.selected == 1, frame.brightnessMode == Mode::Normal);
++    menuRow(canvas, 2, u"Outdoor", frame.selected == 2, frame.brightnessMode == Mode::Outdoor);
++    footer(canvas);
++    const int left = footerControls(canvas, true, Backspace::Return) + 7;
++    std::u16string_view hint;
++    switch (frame.brightnessState.reason) {
++    case Reason::Battery: hint = u"Low: battery below 40%"; break;
++    case Reason::Home: hint = u"Normal: near Home"; break;
++    case Reason::NoMovement: hint = u"Normal: no movement for 3 hr"; break;
++    case Reason::Selected: break;
++    }
++    if (frame.settingsFailed)
++        hint = u"Could not save";
++    if (!hint.empty())
++        canvas.text(left, footerTop + 11, hint, small, frame.settingsFailed ? peach : secondary);
 +}
 +
 +std::u16string_view homeIssueText(HomeIssue issue)
@@ -2813,7 +2900,7 @@ index 0000000000000000000000000000000000000000..5af82d0b3768b47f00069baf3a97d3c6
 +            canvas.text(margin, top + 4, name, medium, foreground);
 +            canvas.text(margin, top + 25, displayText(member.age), small, detail);
 +            canvas.text(distanceLeft, top, distance, rangeFont, foreground);
-+            if (member.stale && !distance.empty()) {
++            if (!distance.empty()) {
 +                constexpr std::u16string_view label = u"Last report";
 +                canvas.text(rangeRight - textWidth(small, label), top + 25, label, small, detail);
 +            }
@@ -2840,7 +2927,7 @@ index 0000000000000000000000000000000000000000..5af82d0b3768b47f00069baf3a97d3c6
 +    paintLocationPreview(canvas, frame);
 +    menuRow(canvas, 0, u"Off", frame.selected == 0, !frame.shareLocation);
 +    menuRow(canvas, 1, u"On", frame.selected == 1, frame.shareLocation);
-+    canvas.text(margin, 120, u"A fresh GPS fix goes only to Family when you send a message.", small, secondary);
++    canvas.text(margin, 120, u"Only Family gets your last GPS fix and when it was taken.", small, secondary);
 +    footer(canvas);
 +    const int noticeLeft = footerControls(canvas, true, Backspace::Return);
 +    if (frame.settingsFailed)
@@ -2893,6 +2980,9 @@ index 0000000000000000000000000000000000000000..5af82d0b3768b47f00069baf3a97d3c6
 +    case Page::Settings:
 +        paintSettings(canvas, frame);
 +        break;
++    case Page::Brightness:
++        paintBrightness(canvas, frame);
++        break;
 +    case Page::Home:
 +        paintHome(canvas, frame);
 +        break;
@@ -2913,14 +3003,15 @@ index 0000000000000000000000000000000000000000..5af82d0b3768b47f00069baf3a97d3c6
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.h b/src/graphics/PagerFamilyChatView.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..38b308d1c17335ea1ca8673e0a448063a7f61487
+index 0000000000000000000000000000000000000000..bc688a977fd7885d66f785921c0b1c828dea9675
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.h
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,101 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
 +
++#include "graphics/PagerFamilyBrightness.h"
 +#include "graphics/PagerFamilyHome.h"
 +#include "graphics/PagerFamilyLocation.h"
 +#include <OLEDDisplay.h>
@@ -2940,7 +3031,7 @@ index 0000000000000000000000000000000000000000..38b308d1c17335ea1ca8673e0a448063
 +constexpr int findVisibleRows(bool homeSaved) { return homeSaved ? FIND_VISIBLE_ROWS - 1 : FIND_VISIBLE_ROWS; }
 +
 +enum class Page {
-+    Setup, Chat, Reply, Quick, Compose, Confirm, Notifications, FindFamily, ShareLocation, Emoji, Settings, Home, HomeConfirm
++    Setup, Chat, Reply, Quick, Compose, Confirm, Notifications, FindFamily, ShareLocation, Emoji, Settings, Home, HomeConfirm, Brightness
 +};
 +enum class Delivery { None, Pending, Relayed, Unconfirmed };
 +enum class UnreadState : uint8_t { Read, PendingVisible, Unread, Presented };
@@ -3007,6 +3098,8 @@ index 0000000000000000000000000000000000000000..38b308d1c17335ea1ca8673e0a448063
 +    HomeIssue homeIssue = HomeIssue::None;
 +    // Enable only when a row's text is never edited after insertion.
 +    bool immutableMessageText = false;
++    PagerFamilyBrightness::Mode brightnessMode = PagerFamilyBrightness::Mode::Normal;
++    PagerFamilyBrightness::State brightnessState{};
 +};
 +
 +// Chat layout records each row height and returns the maximum scroll offset.
@@ -3017,10 +3110,10 @@ index 0000000000000000000000000000000000000000..38b308d1c17335ea1ca8673e0a448063
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b8e1c1aa30362ee38e187efb555b6ffb7b08988b
+index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77460b8b00
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,1025 @@
+@@ -0,0 +1,1058 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -3086,6 +3179,8 @@ index 0000000000000000000000000000000000000000..b8e1c1aa30362ee38e187efb555b6ffb
 +    bool emojiFull = false;
 +    int locationOffset = 0;
 +    int maximumLocationOffset = 0;
++    int settingsIndex = 0;
++    int brightnessIndex = 1;
 +    int homeIndex = 0;
 +    HomeAction homeAction = HomeAction::Save;
 +    HomeIssue homeIssue = HomeIssue::None;
@@ -3531,6 +3626,7 @@ index 0000000000000000000000000000000000000000..b8e1c1aa30362ee38e187efb555b6ffb
 +            view.page = Page::ShareLocation;
 +            break;
 +        case ReplyOption::Settings:
++            view.settingsIndex = 0;
 +            view.page = Page::Settings;
 +            break;
 +        case ReplyOption::Count:
@@ -3543,10 +3639,31 @@ index 0000000000000000000000000000000000000000..b8e1c1aa30362ee38e187efb555b6ffb
 +{
 +    if (action == Action::Back || action == Action::Cancel) {
 +        view.page = Page::Reply;
++    } else if (const int step = direction(action)) {
++        view.settingsIndex = std::clamp(view.settingsIndex + step, 0, 1);
 +    } else if (action == Action::Select) {
-+        view.homeIndex = 0;
-+        view.homeIssue = HomeIssue::None;
-+        view.page = Page::Home;
++        if (view.settingsIndex == 0) {
++            view.homeIndex = 0;
++            view.homeIssue = HomeIssue::None;
++            view.page = Page::Home;
++        } else {
++            view.brightnessIndex = static_cast<int>(PagerFamilyBrightness::getMode());
++            view.settingsFailed = false;
++            view.page = Page::Brightness;
++        }
++    }
++}
++
++void handleBrightness(Action action)
++{
++    if (const int step = direction(action)) {
++        view.brightnessIndex = std::clamp(view.brightnessIndex + step, 0, 2);
++        view.settingsFailed = false;
++    } else if (action == Action::Back || action == Action::Cancel) {
++        view.settingsFailed = false;
++        view.page = Page::Settings;
++    } else if (action == Action::Select) {
++        view.settingsFailed = !PagerFamilyBrightness::setMode(static_cast<PagerFamilyBrightness::Mode>(view.brightnessIndex));
 +    }
 +}
 +
@@ -3794,6 +3911,10 @@ index 0000000000000000000000000000000000000000..b8e1c1aa30362ee38e187efb555b6ffb
 +        return view.locationOffset;
 +    case Page::ShareLocation:
 +        return view.shareSelected ? 1 : 0;
++    case Page::Settings:
++        return view.settingsIndex;
++    case Page::Brightness:
++        return view.brightnessIndex;
 +    case Page::Home:
 +        return view.homeIndex;
 +    default:
@@ -3906,6 +4027,9 @@ index 0000000000000000000000000000000000000000..b8e1c1aa30362ee38e187efb555b6ffb
 +    case Page::Settings:
 +        handleSettings(action);
 +        break;
++    case Page::Brightness:
++        handleBrightness(action);
++        break;
 +    case Page::Home:
 +        handleHome(action);
 +        break;
@@ -3986,7 +4110,9 @@ index 0000000000000000000000000000000000000000..b8e1c1aa30362ee38e187efb555b6ffb
 +                                         home.hasDistance ? formatDistance(home.distanceMeters, home.direction) : std::string(),
 +                                         view.homeAction,
 +                                         view.homeIssue,
-+                                         true};
++                                         true,
++                                         PagerFamilyBrightness::getMode(),
++                                         PagerFamilyBrightness::current()};
 +    const int maxScrollY = PagerFamilyChatView::drawFrame(display, x, y, frame);
 +    if (fullFrame)
 +        markPendingUnread();
@@ -4101,10 +4227,10 @@ index a1a9f2c5694897f074ef303882566668e199d2df..85a839bd493e3d63599222283519b5e4
              }
 diff --git a/src/gps/FamilyGpsFix.h b/src/gps/FamilyGpsFix.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..037546dd8ecb0e6e7df402ac279fcee08358e97c
+index 0000000000000000000000000000000000000000..ea98494aa29d226587d31a32260d0cb927532860
 --- /dev/null
 +++ b/src/gps/FamilyGpsFix.h
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,162 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -4127,6 +4253,7 @@ index 0000000000000000000000000000000000000000..037546dd8ecb0e6e7df402ac279fcee0
 +};
 +
 +FamilyGpsSnapshot getFamilyGpsSnapshot();
++FamilyGpsSnapshot getFamilyGpsShareSnapshot();
 +
 +// TinyGPSPlus's fix flag is sticky in the pinned fork. Check the actual RMC fields independently.
 +class FamilyRmcStatus
@@ -4187,8 +4314,10 @@ index 0000000000000000000000000000000000000000..037546dd8ecb0e6e7df402ac279fcee0
 +{
 +  public:
 +    static constexpr uint64_t MAX_AGE_MS = 30000;
++    static constexpr uint64_t SHARE_MAX_AGE_MS = 120000;
++    static constexpr uint64_t CAPTURE_INTERVAL_MS = 10000;
 +
-+    bool record(int32_t latitudeI, int32_t longitudeI, uint32_t unixTime, uint64_t nowMs)
++    bool record(int32_t latitudeI, int32_t longitudeI, uint32_t unixTime, uint64_t nowMs, uint64_t minimumIntervalMs = 0)
 +    {
 +        if (latitudeI < -900000000 || latitudeI > 900000000 || longitudeI < -1800000000 || longitudeI > 1800000000 ||
 +            unixTime == 0) {
@@ -4203,6 +4332,10 @@ index 0000000000000000000000000000000000000000..037546dd8ecb0e6e7df402ac279fcee0
 +            const uint64_t tolerance = 3 + elapsedSeconds / 10000;
 +            if (unixTime + tolerance < utc + elapsedSeconds)
 +                return false;
++            // Still validate every sentence so an invalid fix is revoked immediately. Only coherent,
++            // valid samples are rate-limited; a recovered fix is available right away.
++            if (valid && nowMs - acquiredMs < minimumIntervalMs)
++                return false;
 +        }
 +        latitude = latitudeI;
 +        longitude = longitudeI;
@@ -4214,7 +4347,8 @@ index 0000000000000000000000000000000000000000..037546dd8ecb0e6e7df402ac279fcee0
 +
 +    void invalidate() { valid = false; }
 +
-+    FamilyGpsAvailability availability(uint64_t nowMs, bool enabled, uint32_t *ageMs = nullptr) const
++    FamilyGpsAvailability availability(uint64_t nowMs, bool enabled, uint32_t *ageMs = nullptr,
++                                       uint64_t maximumAgeMs = MAX_AGE_MS) const
 +    {
 +        const bool sampled = utc != 0 && nowMs >= acquiredMs;
 +        const uint64_t age = sampled ? nowMs - acquiredMs : FAMILY_GPS_NO_SAMPLE_AGE_MS;
@@ -4224,13 +4358,13 @@ index 0000000000000000000000000000000000000000..037546dd8ecb0e6e7df402ac279fcee0
 +        }
 +        if (!enabled)
 +            return FamilyGpsAvailability::Disabled;
-+        return valid && age <= MAX_AGE_MS ? FamilyGpsAvailability::Ready : FamilyGpsAvailability::Searching;
++        return valid && sampled && age <= maximumAgeMs ? FamilyGpsAvailability::Ready : FamilyGpsAvailability::Searching;
 +    }
 +
-+    FamilyGpsSnapshot snapshot(uint64_t nowMs, bool enabled) const
++    FamilyGpsSnapshot snapshot(uint64_t nowMs, bool enabled, uint64_t maximumAgeMs = MAX_AGE_MS) const
 +    {
 +        FamilyGpsSnapshot sample;
-+        sample.availability = availability(nowMs, enabled, &sample.ageMs);
++        sample.availability = availability(nowMs, enabled, &sample.ageMs, maximumAgeMs);
 +        sample.nowUtc = time(nowMs);
 +        if (sample.availability == FamilyGpsAvailability::Ready) {
 +            sample.latitudeI = latitude;
@@ -4260,12 +4394,12 @@ index 0000000000000000000000000000000000000000..037546dd8ecb0e6e7df402ac279fcee0
 +
 +#endif
 diff --git a/src/gps/GPS.cpp b/src/gps/GPS.cpp
-index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577c37b1cc0 100644
+index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f67998ad8f63 100644
 --- a/src/gps/GPS.cpp
 +++ b/src/gps/GPS.cpp
 @@ -2,6 +2,10 @@
  #include <vector>
- 
+
  #include "configuration.h"
 +#ifdef PAGER_FAMILY_UI
 +// This diagnostic flag dumps unredacted NMEA and raw receiver responses.
@@ -4277,7 +4411,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
 @@ -21,6 +25,11 @@
  #include "cas.h"
  #include "ubx.h"
- 
+
 +#ifdef PAGER_FAMILY_UI
 +#include "concurrency/LockGuard.h"
 +#include <esp_timer.h>
@@ -4286,10 +4420,10 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
  #ifdef ARCH_PORTDUINO
  #include "PortduinoGlue.h"
  #include "meshUtils.h"
-@@ -54,6 +63,47 @@ HardwareSerial *GPS::_serial_gps = nullptr;
- 
+@@ -54,6 +63,55 @@ HardwareSerial *GPS::_serial_gps = nullptr;
+
  std::unique_ptr<GPS> gps = nullptr;
- 
+
 +#ifdef PAGER_FAMILY_UI
 +static uint64_t familyGpsMonotonicMs()
 +{
@@ -4307,6 +4441,14 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
 +        return {};
 +    concurrency::LockGuard guard(&gps->familyFixLock);
 +    return gps->familyFix.snapshot(familyGpsMonotonicMs(), familyGpsEnabled());
++}
++
++FamilyGpsSnapshot getFamilyGpsShareSnapshot()
++{
++    if (!gps)
++        return {};
++    concurrency::LockGuard guard(&gps->familyFixLock);
++    return gps->familyFix.snapshot(familyGpsMonotonicMs(), familyGpsEnabled(), FamilyGpsFix::SHARE_MAX_AGE_MS);
 +}
 +
 +uint32_t getFamilyGpsTime()
@@ -4332,9 +4474,9 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
 +#endif
 +
  static GPSUpdateScheduling scheduling;
- 
+
  /// Multiple GPS instances might use the same serial port (in sequence), but we can
-@@ -1081,14 +1131,23 @@ void GPS::publishUpdate()
+@@ -1081,14 +1139,23 @@ void GPS::publishUpdate()
          // Notify any status instances that are observing us
          const meshtastic::GPSStatus status = meshtastic::GPSStatus(hasValidLocation, isConnected(), isPowerSaving(), p);
          newStatus.notifyObservers(&status);
@@ -4345,7 +4487,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
 +#endif
      }
  }
- 
+
  int32_t GPS::runOnce()
  {
 +#ifdef PAGER_FAMILY_UI
@@ -4358,9 +4500,9 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
      if (!GPSInitFinished) {
          if (!_serial_gps || config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT) {
              LOG_INFO("GPS set to not-present. Skip probe");
-@@ -1134,7 +1193,11 @@ int32_t GPS::runOnce()
+@@ -1134,7 +1201,11 @@ int32_t GPS::runOnce()
      }
- 
+
      // If we're due for an update, wake the GPS
 -    if (!config.position.fixed_position && powerState != GPS_ACTIVE && scheduling.isUpdateDue())
 +#ifndef PAGER_FAMILY_UI
@@ -4369,9 +4511,9 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
 +#endif
 +    if (!fixedPosition && powerState != GPS_ACTIVE && (tracking || scheduling.isUpdateDue()))
          up();
- 
+
      // quality of the previous fix. We set it to 0 when we go down, so it's a way
-@@ -1158,7 +1221,7 @@ int32_t GPS::runOnce()
+@@ -1158,7 +1229,7 @@ int32_t GPS::runOnce()
                  LOG_DEBUG("hasValidLocation RISING EDGE");
              }
  #endif
@@ -4380,35 +4522,35 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
                  hasValidLocation = true;
                  shouldPublish = true;
              } else if (!hasValidLocation || prev_fixQual == 0 || (fixHoldEnds + GPS_THREAD_INTERVAL) < millis()) {
-@@ -1174,7 +1237,7 @@ int32_t GPS::runOnce()
+@@ -1174,7 +1245,7 @@ int32_t GPS::runOnce()
              }
          }
- 
+
 -        bool tooLong = scheduling.searchedTooLong();
 +        bool tooLong = !tracking && scheduling.searchedTooLong();
          if (tooLong && !gotLoc) {
              LOG_WARN("Couldn't publish a valid location: didn't get a GPS lock in time");
              // we didn't get a location during this ack window, therefore declare loss of lock
-@@ -1189,7 +1252,7 @@ int32_t GPS::runOnce()
+@@ -1189,7 +1260,7 @@ int32_t GPS::runOnce()
          }
- 
+
          // Hold has expired , Search time has expired, we got a time only, or we never needed to hold.
 -        bool holdExpired = (fixHoldEnds != 0 && millis() > fixHoldEnds);
 +        bool holdExpired = !tracking && (fixHoldEnds != 0 && millis() > fixHoldEnds);
          if (shouldPublish || tooLong || holdExpired) {
              if (gotTime && hasValidLocation) {
                  shouldPublish = true;
-@@ -1212,7 +1275,7 @@ int32_t GPS::runOnce()
+@@ -1212,7 +1283,7 @@ int32_t GPS::runOnce()
      }
      // ===================== end GPS_ACTIVE state ========================
- 
+
 -    if (config.position.fixed_position == true && hasValidLocation)
 +    if (fixedPosition && hasValidLocation)
          return disable(); // This should trigger when we have a fixed position, and get that first position
- 
+
      // 9600bps is approx 1 byte per msec, so considering our buffer size we never need to wake more often than 200ms
-@@ -1533,9 +1596,12 @@ GnssModel_t GPS::getProbeResponse(unsigned long timeout, const std::vector<ChipI
- 
+@@ -1533,9 +1604,12 @@ GnssModel_t GPS::getProbeResponse(unsigned long timeout, const std::vector<ChipI
+
  std::unique_ptr<GPS> GPS::createGps()
  {
 +#ifdef PAGER_FAMILY_UI
@@ -4418,10 +4560,10 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
      int8_t _rx_gpio = config.position.rx_gpio;
      int8_t _tx_gpio = config.position.tx_gpio;
 -    int8_t _en_gpio = config.position.gps_en_gpio;
- 
+
  #if defined(GPS_RX_PIN)
      if (!_rx_gpio)
-@@ -1545,6 +1611,8 @@ std::unique_ptr<GPS> GPS::createGps()
+@@ -1545,6 +1619,8 @@ std::unique_ptr<GPS> GPS::createGps()
      if (!_tx_gpio)
          _tx_gpio = GPS_TX_PIN;
  #endif
@@ -4430,10 +4572,10 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
  #if defined(PIN_GPS_EN)
      if (!_en_gpio)
          _en_gpio = PIN_GPS_EN;
-@@ -1651,6 +1719,58 @@ static int32_t toDegInt(RawDegrees d)
+@@ -1651,6 +1727,58 @@ static int32_t toDegInt(RawDegrees d)
      return r;
  }
- 
+
 +#ifdef PAGER_FAMILY_UI
 +void GPS::captureFamilyGpsSentence()
 +{
@@ -4481,15 +4623,15 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
 +        familyFixUpdated = false;
 +        return;
 +    }
-+    familyFixUpdated |=
-+        familyFix.record(toDegInt(location.lat), toDegInt(location.lng), static_cast<uint32_t>(unixTime), familyGpsMonotonicMs());
++    familyFixUpdated |= familyFix.record(toDegInt(location.lat), toDegInt(location.lng), static_cast<uint32_t>(unixTime),
++                                        familyGpsMonotonicMs(), FamilyGpsFix::CAPTURE_INTERVAL_MS);
 +}
 +#endif
 +
  /**
   * Perform any processing that should be done only while the GPS is awake and looking for a fix.
   * Override this method to check for new locations
-@@ -1696,6 +1816,13 @@ The Unix epoch (or Unix time or POSIX time or Unix timestamp) is the number of s
+@@ -1696,6 +1824,13 @@ The Unix epoch (or Unix time or POSIX time or Unix timestamp) is the number of s
   */
  bool GPS::lookForLocation()
  {
@@ -4503,15 +4645,15 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
      // By default, TinyGPS++ does not parse GPGSA lines, which give us
      //   the 2D/3D fixType (see NMEAGPS.h)
      // At a minimum, use the fixQuality indicator in GPGGA (FIXME?)
-@@ -1825,6 +1952,7 @@ bool GPS::lookForLocation()
+@@ -1825,6 +1960,7 @@ bool GPS::lookForLocation()
      }
- 
+
      return true;
 +#endif
  }
- 
+
  bool GPS::hasLock()
-@@ -1870,7 +1998,15 @@ bool GPS::whileActive()
+@@ -1870,7 +2006,15 @@ bool GPS::whileActive()
  #ifdef GPS_DEBUG
          debugmsg += vformat("%c", (c >= 32 && c <= 126) ? c : '.');
  #endif
@@ -4528,8 +4670,8 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
          if (charsInBuf > sizeof(UBXscratch) - 10 || c == '\r') {
              if (strnstr((char *)UBXscratch, "$GPTXT,01,01,02,u-blox ag - www.u-blox.com*50", charsInBuf)) {
                  rebootsSeen++;
-@@ -1901,6 +2037,13 @@ void GPS::enable()
- 
+@@ -1901,6 +2045,13 @@ void GPS::enable()
+
  int32_t GPS::disable()
  {
 +#ifdef PAGER_FAMILY_UI
@@ -4543,13 +4685,13 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..067089f9a281022780ee448ea9b2d577
      setInterval(INT32_MAX);
      setPowerState(GPS_OFF);
 diff --git a/src/gps/GPS.h b/src/gps/GPS.h
-index 6da558b81c5858d3d5457a2d2a826979806baf2d..ebfd0de0d38396d035102369becfb2291c94a64e 100644
+index 6da558b81c5858d3d5457a2d2a826979806baf2d..b94e3b76b0426fb45812efcb8a0e1128ea20f166 100644
 --- a/src/gps/GPS.h
 +++ b/src/gps/GPS.h
 @@ -13,6 +13,15 @@
  #include "input/UpDownInterruptImpl1.h"
  #include "modules/PositionModule.h"
- 
+
 +#ifdef PAGER_FAMILY_UI
 +#include "concurrency/Lock.h"
 +#include "gps/FamilyGpsFix.h"
@@ -4562,10 +4704,10 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..ebfd0de0d38396d035102369becfb229
  // Allow defining the polarity of the ENABLE output.  default is active high
  #ifndef GPS_EN_ACTIVE
  #define GPS_EN_ACTIVE 1
-@@ -131,6 +140,21 @@ class GPS : private concurrency::OSThread
+@@ -131,6 +140,22 @@ class GPS : private concurrency::OSThread
    private:
      GPS() : concurrency::OSThread("GPS") {}
- 
+
 +#ifdef PAGER_FAMILY_UI
 +    long tillRun(unsigned long time) override;
 +    void captureFamilyGpsSentence();
@@ -4577,19 +4719,20 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..ebfd0de0d38396d035102369becfb229
 +    bool familyTracking = false;
 +
 +    friend FamilyGpsSnapshot getFamilyGpsSnapshot();
++    friend FamilyGpsSnapshot getFamilyGpsShareSnapshot();
 +    friend uint32_t getFamilyGpsTime();
 +    friend void setFamilyGpsTracking(bool);
 +#endif
 +
      /// Record that we have a GPS
      void setConnected();
- 
+
 diff --git a/src/graphics/PagerFamilyLocation.cpp b/src/graphics/PagerFamilyLocation.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..615a44cc02d821332add44e8fd266b7024858e03
+index 0000000000000000000000000000000000000000..c89f4aba6c01b10d75e0a2013bc9b1bbfae4a5e3
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.cpp
-@@ -0,0 +1,539 @@
+@@ -0,0 +1,547 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -4798,6 +4941,14 @@ index 0000000000000000000000000000000000000000..615a44cc02d821332add44e8fd266b70
 +    return Data::isFresh(position, sample.nowUtc) ? ShareStatus::Ready : ShareStatus::Stale;
 +}
 +
++ShareStatus ownShareFix(const FamilyGpsSnapshot &sample, Data::Position &position)
++{
++    const auto status = ownFix(sample, position);
++    if (status == ShareStatus::Ready && sample.ageMs > FamilyGpsFix::SHARE_MAX_AGE_MS)
++        return ShareStatus::Stale;
++    return status;
++}
++
 +void writeWord(uint8_t *destination, uint32_t value)
 +{
 +    for (size_t i = 0; i < sizeof(value); ++i)
@@ -4880,10 +5031,10 @@ index 0000000000000000000000000000000000000000..615a44cc02d821332add44e8fd266b70
 +    if (!syncChannel() || !allowedToSend(channel))
 +        return ShareStatus::Blocked;
 +    Data::Position position;
-+    const auto sample = getFamilyGpsSnapshot();
++    const auto sample = getFamilyGpsShareSnapshot();
 +    if (ageMs)
 +        *ageMs = sample.ageMs;
-+    return ownFix(sample, position);
++    return ownShareFix(sample, position);
 +}
 +
 +uint64_t shareScope(int channel)
@@ -4911,7 +5062,7 @@ index 0000000000000000000000000000000000000000..615a44cc02d821332add44e8fd266b70
 +    }
 +
 +    Data::Position position;
-+    const auto status = ownFix(getFamilyGpsSnapshot(), position);
++    const auto status = ownShareFix(getFamilyGpsShareSnapshot(), position);
 +    if (status != ShareStatus::Ready)
 +        return status;
 +    if (!router)
@@ -7914,7 +8065,7 @@ index 0000000000000000000000000000000000000000..9dff6acc94a5d319939f5d4d9023367d
 +
 +#endif
 diff --git a/src/graphics/Screen.h b/src/graphics/Screen.h
-index 401cba59ef71455a2f9e6981e49b6da32c25b454..08ef61939aa286e615ab81d11657477333f443a8 100644
+index 401cba59ef71455a2f9e6981e49b6da32c25b454..b35eac9008341499a1097d0172082ac99f9b20c0 100644
 --- a/src/graphics/Screen.h
 +++ b/src/graphics/Screen.h
 @@ -69,6 +69,9 @@ class Screen
@@ -7928,14 +8079,14 @@ index 401cba59ef71455a2f9e6981e49b6da32c25b454..08ef61939aa286e615ab81d116574773
  #ifdef USE_ST7567
  #include <ST7567Wire.h>
 @@ -251,6 +254,9 @@ class Screen : public concurrency::OSThread
- 
+
      bool isOverlayBannerShowing();
- 
+
 +#ifdef PAGER_FAMILY_UI
 +    bool isFamilyFrameActive() const;
 +#endif
      bool isScreenOn() { return screenOn; }
- 
+
      // Stores the last 4 of our hardware ID, to make finding the device for pairing easier
 @@ -348,6 +354,13 @@ class Screen : public concurrency::OSThread
 
@@ -7951,7 +8102,7 @@ index 401cba59ef71455a2f9e6981e49b6da32c25b454..08ef61939aa286e615ab81d116574773
          setFastFramerate();
          enqueueCmd(ScreenCmd{.cmd = Cmd::NOOP});
      }
-@@ -742,6 +755,13 @@ class Screen : public concurrency::OSThread
+@@ -742,6 +755,18 @@ class Screen : public concurrency::OSThread
      /// Try to start drawing ASAP
      void setFastFramerate();
 
@@ -7959,6 +8110,11 @@ index 401cba59ef71455a2f9e6981e49b6da32c25b454..08ef61939aa286e615ab81d116574773
 +    bool isFamilyFrameUncovered() const;
 +    void requestFamilyInputFrame();
 +    void updateFamilyInputFrame(bool covered);
++#if defined(ST7796_CS)
++    void refreshFamilyBrightness(bool force = false);
++    uint64_t nextFamilyBrightnessPoll = 0;
++    uint8_t familyBrightnessLevel = 0;
++#endif
 +    PagerFamilyFrameSchedule familyFrameSchedule;
 +#endif
 +
@@ -13678,4 +13834,150 @@ index f780fb3c06f2c3cc8d84475c05fa5be9b4867970..a80df912b573809b68c59c3eef90dd50
  bool shouldLoraWake(uint32_t msecToWake);
 -#endif
 \ No newline at end of file
++#endif
+diff --git a/src/graphics/PagerFamilyBrightness.cpp b/src/graphics/PagerFamilyBrightness.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..a30aa37b9432318f14dde9a826317177426d1458
+--- /dev/null
++++ b/src/graphics/PagerFamilyBrightness.cpp
+@@ -0,0 +1,56 @@
++#include "configuration.h"
++
++#ifdef PAGER_FAMILY_UI
++
++#include "PagerFamilyBrightness.h"
++#include "NodeDB.h"
++#include "PagerFamilyHome.h"
++
++namespace graphics::PagerFamilyBrightness
++{
++namespace
++{
++Policy policy;
++State active;
++} // namespace
++
++Mode getMode() { return fromSavedLevel(uiconfig.screen_brightness); }
++
++bool setMode(Mode mode)
++{
++    const auto previous = uiconfig.screen_brightness;
++    if (mode != getMode()) {
++        uiconfig.screen_brightness = level(mode);
++        if (!nodeDB || !nodeDB->saveProto(uiconfigFileName, meshtastic_DeviceUIConfig_size, &meshtastic_DeviceUIConfig_msg,
++                                          &uiconfig)) {
++            uiconfig.screen_brightness = previous;
++            return false;
++        }
++    }
++    // Choosing Outdoor again explicitly starts a fresh three-hour window.
++    policy.reset();
++    return true;
++}
++
++State current() { return active; }
++
++State update(uint64_t now, int battery)
++{
++    const auto mode = getMode();
++    if (mode != Mode::Outdoor) {
++        active = policy.evaluate(mode, now, battery, nullptr, false);
++    } else {
++        // A snapshot never starts a GPS search. We only use the existing local fix.
++        const auto sample = getFamilyGpsSnapshot();
++        const PagerFamilyLocationData::Coordinates point{sample.latitudeI, sample.longitudeI};
++        const bool fresh = sample.availability == FamilyGpsAvailability::Ready && sample.ageMs <= 30000 &&
++                           PagerFamilyLocationData::validCoordinates(point);
++        const bool nearHome = fresh && PagerFamilyHome::view(sample).nearby;
++        active = policy.evaluate(mode, now, battery, fresh ? &point : nullptr, nearHome);
++    }
++    return active;
++}
++
++} // namespace graphics::PagerFamilyBrightness
++
++#endif
+diff --git a/src/graphics/PagerFamilyBrightness.h b/src/graphics/PagerFamilyBrightness.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1550e2978cfc7f327d3aa7188e97128b8dce114
+--- /dev/null
++++ b/src/graphics/PagerFamilyBrightness.h
+@@ -0,0 +1,78 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++#include "PagerFamilyLocationData.h"
++#include <cstdint>
++
++namespace graphics::PagerFamilyBrightness
++{
++
++enum class Mode : uint8_t { Low, Normal, Outdoor };
++enum class Reason : uint8_t { Selected, Battery, Home, NoMovement };
++
++struct State {
++    Mode mode = Mode::Normal;
++    Reason reason = Reason::Selected;
++};
++
++constexpr uint8_t level(Mode mode) { return mode == Mode::Low ? 64 : mode == Mode::Outdoor ? 254 : 172; }
++constexpr Mode fromSavedLevel(uint8_t value)
++{
++    return value != 0 && value <= 64 ? Mode::Low : value >= 240 ? Mode::Outdoor : Mode::Normal;
++}
++
++class Policy
++{
++  public:
++    static constexpr uint64_t NO_MOVEMENT_MS = 3ull * 60 * 60 * 1000;
++    void reset() { started = false; }
++    State evaluate(Mode requested, uint64_t now, int battery, const PagerFamilyLocationData::Coordinates *fresh, bool nearHome)
++    {
++        if (!started || requested != previous) {
++            previous = requested;
++            started = true;
++            anchored = false;
++            previouslyNearHome = false;
++            lastMovement = now;
++        }
++        if (requested == Mode::Outdoor && fresh && PagerFamilyLocationData::validCoordinates(*fresh)) {
++            previouslyNearHome = nearHome;
++            if (!anchored) {
++                anchor = *fresh;
++                anchored = true;
++            } else if (fresh->latitudeI != anchor.latitudeI || fresh->longitudeI != anchor.longitudeI) {
++                // Compare to the last meaningful point, not the previous noisy fix.
++                const auto distance = PagerFamilyLocationData::navigate(anchor, *fresh);
++                if (distance.hasDistance && distance.distanceMeters >= 50) {
++                    anchor = *fresh;
++                    lastMovement = now;
++                }
++            }
++        }
++        if (requested != Mode::Low && battery >= 0 && battery < 40)
++            return {Mode::Low, Reason::Battery};
++        if (requested == Mode::Outdoor && previouslyNearHome)
++            return {Mode::Normal, Reason::Home};
++        if (requested == Mode::Outdoor && now - lastMovement >= NO_MOVEMENT_MS)
++            return {Mode::Normal, Reason::NoMovement};
++        return {requested, Reason::Selected};
++    }
++
++  private:
++    Mode previous = Mode::Normal;
++    bool started = false;
++    bool anchored = false;
++    bool previouslyNearHome = false;
++    PagerFamilyLocationData::Coordinates anchor{};
++    uint64_t lastMovement = 0;
++};
++
++Mode getMode();
++bool setMode(Mode mode);
++State current();
++State update(uint64_t now, int battery);
++
++} // namespace graphics::PagerFamilyBrightness
++
 +#endif

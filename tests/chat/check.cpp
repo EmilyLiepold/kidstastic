@@ -28,6 +28,7 @@
 using namespace graphics::PagerFamilyChatView;
 namespace ui = graphics::PagerFamilyUI;
 namespace alerts = graphics::PagerFamilyAlerts;
+namespace brightness = graphics::PagerFamilyBrightness;
 namespace emoji = graphics::PagerFamilyEmoji;
 namespace home = graphics::PagerFamilyHome;
 namespace location = graphics::PagerFamilyLocation;
@@ -57,6 +58,19 @@ bool alerts::setMode(Mode mode)
     if (failSettings)
         return false;
     savedMode = mode;
+    return true;
+}
+
+brightness::Mode savedBrightness = brightness::Mode::Normal;
+brightness::State activeBrightness;
+bool failBrightnessSave = false;
+brightness::Mode brightness::getMode() { return savedBrightness; }
+brightness::State brightness::current() { return activeBrightness; }
+bool brightness::setMode(Mode mode)
+{
+    if (failBrightnessSave)
+        return false;
+    savedBrightness = mode;
     return true;
 }
 
@@ -224,6 +238,7 @@ struct FrameSnapshot {
     HomeAction homeAction = HomeAction::Save;
     HomeIssue homeIssue = HomeIssue::None;
     size_t locationTotal = 0;
+    brightness::Mode brightnessMode = brightness::Mode::Normal;
 } snapshot;
 
 namespace graphics::PagerFamilyChatView
@@ -258,7 +273,7 @@ int drawFrame(OLEDDisplay *display, int16_t x, int16_t y, const Frame &frame)
                 std::move(locations), frame.ownLocationFresh, frame.gpsFixAgeMs,
                 frame.locationTimeReady, frame.receiveStatus, frame.emojiPage, frame.emojiFull,
                 frame.home, frame.homeDistance, frame.homeAction, frame.homeIssue,
-                frame.locations ? frame.locations->window.total : 0};
+                frame.locations ? frame.locations->window.total : 0, frame.brightnessMode};
     return maxScroll;
 }
 }
@@ -1472,12 +1487,14 @@ void checkFindFamily()
     const auto range = textPosition("460 m NE", FONT_LARGE_LOCAL);
     const auto staleRange = textPosition("50 m S", FONT_LARGE_LOCAL);
     const auto historicalRange = textPosition("952 m N", FONT_LARGE_LOCAL);
-    const auto lastReport = textPosition("Last report", FONT_SMALL_LOCAL);
+    const auto lastReport = textPosition("Last report", FONT_SMALL_LOCAL, peachInk);
+    const auto recentReport = textPosition("Last report", FONT_SMALL_LOCAL, secondaryInk);
     const auto staleAge = textPosition("Stale | 10 min ago", FONT_SMALL_LOCAL);
     assert(!textPosition("Head to your agreed meetup spot.", FONT_SMALL_LOCAL, secondaryInk));
     assert(alex && range && alex->x < 50 && range->x > 300 && range->y >= 48 && range->y < 70);
     assert(staleRange && historicalRange && range->y < staleRange->y && staleRange->y < historicalRange->y);
-    assert(lastReport && staleAge && lastReport->x > 300 && staleAge->x < 50);
+    assert(lastReport && staleAge && recentReport && lastReport->x > 300 && staleAge->x < 50);
+    assert(recentReport->y > range->y && recentReport->y < staleRange->y);
     assert(lastReport->y > staleRange->y && lastReport->y < historicalRange->y);
     assert(textPosition("Fix time unknown | At least 10 min old", FONT_SMALL_LOCAL));
     assert(!textPosition(fourthName, FONT_MEDIUM_LOCAL));
@@ -1748,6 +1765,47 @@ void checkHome()
     assert(!snapshot.home.saved && snapshot.selected == 0 && homeClearCalls == 2);
     assert(fakeCanned.sent.size() == sentBefore && attachments == attachmentsBefore && radioQueries.size() == radioQueriesBefore);
     assert(!sharing);
+    freshChat();
+}
+
+void checkBrightnessSettings()
+{
+    freshChat();
+    findingChanges.clear();
+    const auto reads = navigationReads;
+    select();
+    next(static_cast<int>(ReplyOption::Settings));
+    select();
+    draw(Page::Settings);
+    assert(snapshot.selected == 0);
+    next();
+    select();
+    draw(Page::Brightness);
+    assert(snapshot.selected == 1 && snapshot.brightnessMode == brightness::Mode::Normal);
+#ifndef CONTROLLER_ONLY
+    assert(textPosition("Low", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Normal", FONT_MEDIUM_LOCAL));
+    assert(textPosition("Outdoor", FONT_MEDIUM_LOCAL));
+#endif
+    next();
+    failBrightnessSave = true;
+    select();
+    draw(Page::Brightness);
+    assert(snapshot.selected == 2 && snapshot.settingsFailed && savedBrightness == brightness::Mode::Normal);
+    failBrightnessSave = false;
+    select();
+    activeBrightness = {brightness::Mode::Low, brightness::Reason::Battery};
+    draw(Page::Brightness);
+    assert(!snapshot.settingsFailed && savedBrightness == brightness::Mode::Outdoor);
+    input(INPUT_BROKER_BACK);
+    draw(Page::Settings);
+    assert(snapshot.selected == 1);
+    select();
+    draw(Page::Brightness);
+    assert(snapshot.selected == 2 && snapshot.brightnessMode == brightness::Mode::Outdoor);
+    assert(findingChanges.empty() && navigationReads == reads);
+    savedBrightness = brightness::Mode::Normal;
+    activeBrightness = {};
     freshChat();
 }
 
@@ -2403,6 +2461,7 @@ int main()
     checkLocationControls();
     checkFindFamily();
     checkHome();
+    checkBrightnessSettings();
     checkEmojiPicker();
     checkFullColorSurfaces();
     checkDeskChatColumns();
