@@ -33,7 +33,7 @@ The updater installs the [latest published release][release], not a test build f
 Use the Meshtastic app to configure the two radios, one at a time. This is needed once, even if the child will never use the app.
 
 1. **Match the radios.** Set both to the correct **LoRa region** for where you live and make sure the **modem preset** and **frequency slot** match. These radio settings are separate from the chat name.
-2. **Create one private channel.** On one radio, add a channel named exactly `Family`, with a new randomly generated key. Share that channel’s QR code or link privately and use it to add the same channel on the other radio. Don’t make two separately keyed channels just because their names match. Set **MQTT Uplink** and **Downlink** off for Family on both radios. [Meshtastic’s channel guide][channels] shows where to find these controls.
+2. **Create one private channel.** On one radio, add a channel named exactly `Family`, with a new randomly generated key. Share just that channel’s QR code or link privately and add it on the other radio. If the app offers **Add Channels** or **Replace Channels**, choose **Add** to keep your existing channels. Don’t generate a second key. Set **MQTT Uplink** and **Downlink** off for Family on both radios. [Android channel guide][android-channels] · [iPhone channel guide][apple-channels]
 3. **Name the radios.** Give them names the child will recognize, like `Parent` and `Pager`. Reconnect the adult’s phone to the **adult’s radio** when you’re done.
 
 Leave **Share location on send** off for the first test. GPS isn’t needed for chat.
@@ -67,5 +67,6 @@ Kidstastic is an independent project built on [Meshtastic](https://meshtastic.or
 [stock-flasher]: https://flasher.meshtastic.org/
 [updater]: https://espressif.github.io/esp-launchpad/?flashConfigURL=https%3A%2F%2Fgithub.com%2FEmilyLiepold%2Fkidstastic%2Freleases%2Flatest%2Fdownload%2Flaunchpad.toml&crossDomain=true
 [release]: https://github.com/EmilyLiepold/kidstastic/releases/latest
-[channels]: https://meshtastic.org/docs/software/android/user/messages-and-channels/
+[android-channels]: https://meshtastic.org/docs/software/android/user/messages-and-channels/
+[apple-channels]: https://meshtastic.org/docs/software/apple/user/messages/#channel-qr-codes
 [bootloader]: https://github.com/Xinyuan-LILYGO/LilyGoLib/blob/master/docs/lilygo-t-lora-pager.md#entering-download-mode-on-the-t-lora-pager
