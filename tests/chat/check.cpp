@@ -1,5 +1,7 @@
 #include "configuration.h"
 #include "graphics/PagerFamilyAlerts.h"
+#include "graphics/PagerFamilyChatHistory.h"
+#include "graphics/PagerFamilyHistoryStore.h"
 #include "graphics/PagerFamilyChatView.h"
 #include "graphics/PagerFamilyEmoji.h"
 #include "graphics/PagerFamilyHome.h"
@@ -33,6 +35,8 @@ namespace emoji = graphics::PagerFamilyEmoji;
 namespace home = graphics::PagerFamilyHome;
 namespace location = graphics::PagerFamilyLocation;
 namespace reminder = graphics::PagerFamilyReminder;
+namespace history = graphics::PagerFamilyHistoryStore;
+namespace historyCodec = graphics::PagerFamilyChatHistory;
 
 NodeDB db;
 NodeDB *nodeDB = &db;
@@ -47,6 +51,40 @@ MessageStore messageStore;
 CannedMessageModule fakeCanned;
 CannedMessageModule *cannedMessageModule = &fakeCanned;
 Channels channels;
+
+bool useHistory = false;
+unsigned historyWrites = 0;
+history::Bytes archiveScope, archiveMessages;
+
+history::Bytes historyScope()
+{
+    // The host UI harness models a single authenticated file. Production tests
+    // exercise the actual store separately.
+    assert(!owner.is_licensed && channels.slots[2].role != meshtastic_Channel_Role_DISABLED);
+    const auto &key = channels.slots[2].settings.psk;
+    assert(key.size == 16 || key.size == 32);
+    return {key.bytes, key.bytes + key.size};
+}
+
+bool history::load(Record record, Bytes &bytes)
+{
+    assert(record == Record::Messages);
+    if (!useHistory || archiveMessages.empty() || archiveScope != historyScope())
+        return false;
+    bytes = archiveMessages;
+    return true;
+}
+
+bool history::save(Record record, const Bytes &bytes)
+{
+    assert(record == Record::Messages);
+    if (!useHistory)
+        return false;
+    archiveScope = historyScope();
+    archiveMessages = bytes;
+    ++historyWrites;
+    return true;
+}
 
 alerts::Mode savedMode = alerts::Mode::Vibrate;
 bool failSettings = false;
@@ -1809,6 +1847,105 @@ void checkBrightnessSettings()
     freshChat();
 }
 
+void checkChatHistory()
+{
+    freshChat();
+    useHistory = true;
+    historyWrites = 0;
+    archiveScope.clear();
+    archiveMessages.clear();
+    reminderReceipts.clear();
+    const auto firstSendId = 91 + fakeCanned.sent.size();
+    sendFromChat("Already relayed");
+    ui::onDelivery(firstSendId, true);
+    sharing = true;
+    sentStatus = location::ShareStatus::Queued;
+    sendFromChat("Queued while resetting");
+    sharing = false;
+    sentStatus = location::ShareStatus::Off;
+    const auto sends = fakeCanned.sent.size();
+    const auto attached = attachments;
+    assert(snapshot.messages.size() == 2 && snapshot.messages.back().delivery == Delivery::Pending &&
+           snapshot.messages.back().location == LocationStatus::Queued);
+
+    auto wrong = packet("Must not save a public text");
+    wrong.channel = 0;
+    const auto beforeIncoming = historyWrites;
+    ui::onFamilyMessage(wrong);
+    assert(historyWrites == beforeIncoming && reminderReceipts.empty());
+    ui::setScreenAwake(false);
+    const std::string text = u8"Here at the park 👋";
+    const auto inbound = packet(text);
+    ui::onFamilyMessage(inbound);
+    assert(historyWrites == beforeIncoming + 1 && reminderReceipts.size() == 1);
+    auto &family = channels.slots[2];
+    const auto originally = family.role;
+    const auto restore = [&] {
+        // Simulate discarding the complete live chat state before the next display.
+        family.role = meshtastic_Channel_Role_DISABLED;
+        draw(Page::Setup);
+        assert(snapshot.messages.empty());
+        family.role = originally;
+        ui::setScreenAwake(true);
+        draw(Page::Chat);
+    };
+    restore();
+    assert(snapshot.messages.size() == 3 && snapshot.messages[0].delivery == Delivery::Relayed);
+    assert(snapshot.messages[1].delivery == Delivery::Unconfirmed && snapshot.messages[1].location == LocationStatus::TxUnconfirmed);
+    assert(snapshot.messages.back().text == text && snapshot.messages.back().sender == "Alex" &&
+           snapshot.messages.back().unread != UnreadState::Read);
+    assert(fakeCanned.sent.size() == sends && attachments == attached && reminderReceipts.size() == 1);
+
+    ui::onDelivery(firstSendId + 1, true);
+    ui::onFamilyMessage(inbound);
+    draw(Page::Chat);
+    assert(snapshot.messages.size() == 3 && snapshot.messages[1].delivery == Delivery::Unconfirmed && reminderReceipts.size() == 1);
+    assert(historyWrites == beforeIncoming + 1);
+
+#ifndef CONTROLLER_ONLY
+    ++reminderInputGeneration;
+    draw(Page::Chat);
+    assert(historyWrites == beforeIncoming + 2);
+    restore();
+    assert(snapshot.messages.back().unread == UnreadState::Read && reminderReceipts.size() == 1);
+#endif
+
+    // Packet IDs belong to a sender, not to the whole channel.
+    auto otherSender = inbound;
+    otherSender.from = inbound.from + 1;
+    ui::onFamilyMessage(otherSender);
+    draw(Page::Chat);
+    assert(snapshot.messages.size() == 4 && reminderReceipts.size() == 2);
+
+    // A draft is neither transmitted nor saved.
+    type("Not yet sent");
+    draw(Page::Compose);
+    const auto beforeReset = historyWrites;
+    restore();
+    assert(snapshot.messages.size() == 4 && snapshot.draft.empty() && historyWrites == beforeReset);
+    assert(fakeCanned.sent.size() == sends && attachments == attached);
+
+    auto valid = archiveMessages;
+    std::deque<ChatMessage> decoded;
+    assert(historyCodec::decode(valid, decoded) && decoded.size() == 4);
+    valid.pop_back();
+    assert(!historyCodec::decode(valid, decoded) && decoded.size() == 4);
+    ++family.settings.psk.bytes[0];
+    draw(Page::Chat);
+    assert(snapshot.messages.empty());
+    --family.settings.psk.bytes[0];
+    draw(Page::Chat);
+    assert(snapshot.messages.size() == 4 && fakeCanned.sent.size() == sends && reminderReceipts.size() == 2);
+
+    // Unsupported or torn history can't show a partial chat.
+    archiveMessages.pop_back();
+    restore();
+    assert(snapshot.messages.empty() && reminderReceipts.size() == 2);
+    useHistory = false;
+    archiveMessages.clear();
+    freshChat();
+}
+
 void checkReminderVisibility()
 {
     freshChat();
@@ -2465,6 +2602,7 @@ int main()
     checkEmojiPicker();
     checkFullColorSurfaces();
     checkDeskChatColumns();
+    checkChatHistory();
     checkReminderVisibility();
 #ifndef CONTROLLER_ONLY
     checkMessageLayoutCache();

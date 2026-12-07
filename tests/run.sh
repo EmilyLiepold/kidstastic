@@ -65,6 +65,10 @@ proto_flags=(-I "$source" -I "$source/mesh/generated" -I "$dependencies/Nanopb")
     "$source/graphics/PagerFamilyChannel.cpp" "$tests/channel/check.cpp" -o channel
 ./channel
 
+"$cxx" "${flags[@]}" -I "$tests/family-history-store/include" "${proto_flags[@]}" \
+    "$source/graphics/PagerFamilyHistoryStore.cpp" "$tests/family-history-store/check.cpp" -o history-store
+./history-store
+
 "$cxx" "${flags[@]}" -I "$source" \
     "$source/graphics/PagerFamilyLocationData.cpp" "$tests/location-data/check.cpp" -o location-data
 ./location-data

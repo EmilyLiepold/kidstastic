@@ -14,9 +14,9 @@ int main()
     const Coordinates invalid{INT32_MAX, 0};
     assert(level(Mode::Low) < level(Mode::Normal) && level(Mode::Normal) < level(Mode::Outdoor));
     using graphics::PagerBacklight;
-    static_assert(PagerBacklight::currentStep(level(Mode::Low)) == 3);
+    static_assert(PagerBacklight::currentStep(level(Mode::Low)) == 2);
     static_assert(PagerBacklight::currentStep(level(Mode::Normal)) == 4);
-    static_assert(PagerBacklight::currentStep(level(Mode::Outdoor)) == 11);
+    static_assert(PagerBacklight::currentStep(level(Mode::Outdoor)) == 8);
     assert(fromSavedLevel(64) == Mode::Low && fromSavedLevel(172) == Mode::Normal && fromSavedLevel(254) == Mode::Outdoor);
     assert(fromSavedLevel(0) == Mode::Normal && fromSavedLevel(153) == Mode::Normal);
     for (auto mode : {Mode::Low, Mode::Normal, Mode::Outdoor})

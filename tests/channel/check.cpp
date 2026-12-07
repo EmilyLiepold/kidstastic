@@ -36,6 +36,14 @@ int main()
 
     auto &family = setChannel(4, "Family", meshtastic_Channel_Role_SECONDARY, 32);
     assert(find() == 4 && canSend());
+    std::array<uint8_t, 32> historyKey{};
+    std::size_t keyLength = 0;
+    assert(copyHistoryKey(historyKey, keyLength) && keyLength == 32 &&
+           std::memcmp(historyKey.data(), family.settings.psk.bytes, keyLength) == 0);
+    auto privatePsk = family.settings.psk;
+    std::memcpy(family.settings.psk.bytes, eventpsk, sizeof(eventpsk));
+    assert(!copyHistoryKey(historyKey, keyLength) && keyLength == 0);
+    family.settings.psk = privatePsk;
     uint32_t familyFingerprint;
     assert(find(familyFingerprint) == 4);
     assert(familyFingerprint != 0 && fingerprint() == familyFingerprint);

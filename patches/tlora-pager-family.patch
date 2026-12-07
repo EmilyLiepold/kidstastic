@@ -1680,10 +1680,10 @@ index 0000000000000000000000000000000000000000..1a1978bb3f3c7d923722bf214795d440
 +#endif
 diff --git a/src/graphics/PagerFamilyChannel.cpp b/src/graphics/PagerFamilyChannel.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7098633f3814c30bbc2893cd1569a7698f22165f
+index 0000000000000000000000000000000000000000..def4be5be88ce21577901168a7b653599bbb5d33
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChannel.cpp
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,162 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -1805,6 +1805,23 @@ index 0000000000000000000000000000000000000000..7098633f3814c30bbc2893cd1569a769
 +    return channelGeneration(resolve());
 +}
 +
++bool copyHistoryKey(std::array<uint8_t, 32> &key, std::size_t &length)
++{
++    key.fill(0);
++    length = 0;
++    const auto channel = resolve();
++    if (!channel.key)
++        return false;
++    const auto &psk = *channel.key;
++    // The event preset and uniform test keys are not suitable for private history.
++    if ((psk.size == sizeof(eventpsk) && std::memcmp(psk.bytes, eventpsk, sizeof(eventpsk)) == 0) ||
++        std::all_of(psk.bytes + 1, psk.bytes + psk.size, [&](uint8_t byte) { return byte == psk.bytes[0]; }))
++        return false;
++    std::copy_n(psk.bytes, psk.size, key.begin());
++    length = psk.size;
++    return true;
++}
++
 +bool canSend()
 +{
 +    return config.lora.tx_enabled && config.lora.region != meshtastic_Config_LoRaConfig_RegionCode_UNSET && find() >= 0;
@@ -1831,15 +1848,17 @@ index 0000000000000000000000000000000000000000..7098633f3814c30bbc2893cd1569a769
 +#endif
 diff --git a/src/graphics/PagerFamilyChannel.h b/src/graphics/PagerFamilyChannel.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..6c9d75b6388e98d3e4324a9d1044159ec89e9b41
+index 0000000000000000000000000000000000000000..b6c946b5d50b6ce6d73406b55ee1fdcc73001a75
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChannel.h
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,25 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
 +
 +#include "mesh/generated/meshtastic/mesh.pb.h"
++#include <array>
++#include <cstddef>
 +
 +namespace graphics::PagerFamilyChannel
 +{
@@ -1849,6 +1868,8 @@ index 0000000000000000000000000000000000000000..6c9d75b6388e98d3e4324a9d1044159e
 +// Read the slot and its current generation with a single pass over the channel table.
 +int find(uint32_t &generation);
 +uint32_t fingerprint();
++// For authenticating records on this Pager only; never persist or log this key copy.
++bool copyHistoryKey(std::array<uint8_t, 32> &key, std::size_t &length);
 +bool canSend();
 +bool matches(const meshtastic_MeshPacket &packet);
 +uint32_t outgoingFingerprint(const meshtastic_MeshPacket &packet);
@@ -3126,10 +3147,10 @@ index 0000000000000000000000000000000000000000..a251af5acc198e902323a3a5760853a6
 +#endif
 diff --git a/src/graphics/PagerFamilyChatView.h b/src/graphics/PagerFamilyChatView.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..bc688a977fd7885d66f785921c0b1c828dea9675
+index 0000000000000000000000000000000000000000..d966751aff20d35606cb851bdd5a3cf374378228
 --- /dev/null
 +++ b/src/graphics/PagerFamilyChatView.h
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,103 @@
 +#pragma once
 +
 +#ifdef PAGER_FAMILY_UI
@@ -3187,6 +3208,8 @@ index 0000000000000000000000000000000000000000..bc688a977fd7885d66f785921c0b1c82
 +    UnreadState unread = UnreadState::Read;
 +    uint16_t cachedBodyLines = 0;
 +    bool visibleForRead = false;
++    uint32_t sourceNode = 0;
++    bool restored = false;
 +};
 +
 +struct Frame {
@@ -3233,10 +3256,10 @@ index 0000000000000000000000000000000000000000..bc688a977fd7885d66f785921c0b1c82
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77460b8b00
+index 0000000000000000000000000000000000000000..980c70a3a3c032033c5398293ba46b2420695d4f
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,1058 @@
+@@ -0,0 +1,1116 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -3247,6 +3270,7 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +#include "Throttle.h"
 +#include "graphics/PagerFamilyAlerts.h"
 +#include "graphics/PagerFamilyChannel.h"
++#include "graphics/PagerFamilyChatHistory.h"
 +#include "graphics/PagerFamilyChatView.h"
 +#include "graphics/PagerFamilyEmoji.h"
 +#include "graphics/PagerFamilyHome.h"
@@ -3281,7 +3305,8 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +using PagerFamilyChatView::UnreadState;
 +using PagerFamilyAlerts::Mode;
 +
-+constexpr size_t HISTORY_LIMIT = 40;
++constexpr size_t HISTORY_LIMIT = PagerFamilyChatHistory::ROW_LIMIT;
++static_assert(sizeof(meshtastic_MeshPacket{}.decoded.payload.bytes) <= PagerFamilyChatHistory::MAX_TEXT_BYTES);
 +constexpr size_t QUEUED_SCROLL_LIMIT = 16;
 +constexpr int SCROLL_STEP_PX = 26;
 +constexpr uint32_t RELAY_TIMEOUT_MS = 60000;
@@ -3341,6 +3366,7 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +uint32_t activeComposeGeneration = 0;
 +uint32_t arrivalInputGeneration = 0;
 +bool chatInputSinceArrival = false;
++bool historyDirty = false;
 +
 +bool isLocationPreparation(Page page)
 +{
@@ -3384,6 +3410,18 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +    }
 +}
 +
++void saveHistory()
++{
++    historyDirty = false;
++    uint32_t fingerprint;
++    if (familyChannel < 0 || !familyFingerprint || PagerFamilyChannel::find(fingerprint) != familyChannel ||
++        fingerprint != familyFingerprint)
++        return;
++    PagerFamilyHistoryStore::Bytes bytes;
++    if (PagerFamilyChatHistory::encode(messages, bytes))
++        PagerFamilyHistoryStore::save(PagerFamilyHistoryStore::Record::Messages, bytes);
++}
++
 +bool syncChannel()
 +{
 +    uint32_t fingerprint;
@@ -3395,7 +3433,16 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +    familyFingerprint = fingerprint;
 +    messages.clear();
 +    pendingSends.clear();
++    historyDirty = false;
 +    view = {};
++    if (familyChannel >= 0 && familyFingerprint) {
++        PagerFamilyHistoryStore::Bytes bytes;
++        if (PagerFamilyHistoryStore::load(PagerFamilyHistoryStore::Record::Messages, bytes) &&
++            PagerFamilyChatHistory::decode(bytes, messages))
++            view.layoutPending = !messages.empty();
++    }
++    arrivalInputGeneration = PagerFamilyReminder::inputGeneration();
++    chatInputSinceArrival = false;
 +    updatePageActivity();
 +    return true;
 +}
@@ -3411,14 +3458,24 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +           !screen->isOverlayBannerShowing();
 +}
 +
-+void acknowledgePresentedMessages(bool exposed)
++bool acknowledgePresentedMessages(bool exposed)
 +{
 +    if (!exposed || (!chatInputSinceArrival && PagerFamilyReminder::inputGeneration() == arrivalInputGeneration))
-+        return;
++        return false;
++    bool changed = false;
 +    for (auto &message : messages) {
-+        if (message.visibleForRead && message.unread == UnreadState::Presented)
++        if (message.visibleForRead && message.unread == UnreadState::Presented) {
 +            message.unread = UnreadState::Read;
++            changed = true;
++        }
 +    }
++    return changed;
++}
++
++size_t unreadRows()
++{
++    return std::count_if(messages.begin(), messages.end(),
++                         [](const auto &message) { return message.unread != UnreadState::Read; });
 +}
 +
 +std::string senderName(uint32_t sender)
@@ -3426,9 +3483,9 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +    const auto *node = nodeDB ? nodeDB->getMeshNode(sender) : nullptr;
 +    if (node && node->has_user) {
 +        if (node->user.long_name[0])
-+            return node->user.long_name;
++            return std::string(node->user.long_name, strnlen(node->user.long_name, sizeof(node->user.long_name)));
 +        if (node->user.short_name[0])
-+            return node->user.short_name;
++            return std::string(node->user.short_name, strnlen(node->user.short_name, sizeof(node->user.short_name)));
 +    }
 +    return "Family member";
 +}
@@ -3481,7 +3538,7 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +bool updateDelivery(uint32_t packetId, Delivery delivery)
 +{
 +    const auto message = std::find_if(messages.rbegin(), messages.rend(), [packetId](const ChatMessage &entry) {
-+        return entry.outgoing && entry.packetId == packetId;
++        return entry.outgoing && !entry.restored && entry.packetId == packetId;
 +    });
 +    if (message == messages.rend() || message->delivery == Delivery::Relayed || message->delivery == delivery)
 +        return false;
@@ -3546,18 +3603,23 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +    return LocationStatus::Blocked;
 +}
 +
-+void refreshLocationTransmissions()
++bool refreshLocationTransmissions()
 +{
 +    using Status = PagerFamilyLocation::ShareStatus;
++    bool changed = false;
 +    for (auto &message : messages) {
 +        if (message.location != LocationStatus::Queued)
 +            continue;
 +        const auto status = PagerFamilyLocation::transmissionStatus(message.packetId);
-+        if (status == Status::Transmitted || status == Status::TxFailed)
++        if (status == Status::Transmitted || status == Status::TxFailed) {
 +            message.location = locationStatus(status);
-+        else if (status != Status::Queued)
++            changed = true;
++        } else if (status != Status::Queued) {
++            // The boot archive already records queued attachments as unconfirmed.
 +            message.location = LocationStatus::TxUnconfirmed;
++        }
 +    }
++    return changed;
 +}
 +
 +std::string formatElapsed(uint32_t seconds)
@@ -3690,6 +3752,7 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +    const auto location = locationStatus(PagerFamilyLocation::shareAfterText(channel, scope, id));
 +    appendMessage({forDisplay(view.draft.data(), view.draft.size()), "", true, Delivery::Pending, 0, id, location});
 +    pendingSends.push_back({id, millis()});
++    saveHistory();
 +    resetToHome();
 +}
 +
@@ -4053,15 +4116,23 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +    if (!nodeDB || packet.from == 0 || packet.from == nodeDB->getNodeNum() || !PagerFamilyChannel::matches(packet))
 +        return;
 +
-+    auto text = forDisplay(reinterpret_cast<const char *>(packet.decoded.payload.bytes), packet.decoded.payload.size);
++    if (packet.id != 0 && std::any_of(messages.begin(), messages.end(), [&](const auto &message) {
++            return !message.outgoing && message.sourceNode == packet.from && message.packetId == packet.id;
++        }))
++        return; // A repeated packet may arrive even after a reboot.
++    const auto length = std::min(static_cast<size_t>(packet.decoded.payload.size), sizeof(packet.decoded.payload.bytes));
++    auto text = forDisplay(reinterpret_cast<const char *>(packet.decoded.payload.bytes), length);
 +    if (!hasText(text))
 +        return;
 +    const bool visibleBeforeArrival = isLatestFamilyChatVisible();
 +    arrivalInputGeneration = PagerFamilyReminder::inputGeneration();
 +    chatInputSinceArrival = false;
 +    const auto unread = visibleBeforeArrival ? UnreadState::PendingVisible : UnreadState::Unread;
-+    appendMessage({std::move(text), senderName(packet.from), false, Delivery::None, 0, packet.id, LocationStatus::Off, unread});
++    ChatMessage message{std::move(text), senderName(packet.from), false, Delivery::None, 0, packet.id, LocationStatus::Off, unread};
++    message.sourceNode = packet.from;
++    appendMessage(std::move(message));
 +    PagerFamilyReminder::onAcceptedMessage(packet, visibleBeforeArrival);
++    saveHistory();
 +    if (screen)
 +        screen->runNow();
 +}
@@ -4071,6 +4142,8 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +    syncChannel();
 +    if (packetId != 0 && updateDelivery(packetId, relayed ? Delivery::Relayed : Delivery::Unconfirmed)) {
 +        removePendingSend(packetId);
++        if (relayed)
++            saveHistory();
 +        if (screen)
 +            screen->runNow();
 +    }
@@ -4117,7 +4190,8 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +    if (syncChannel() || !channelAvailable())
 +        return true;
 +    chatInputSinceArrival = true;
-+    acknowledgePresentedMessages(chatIsExposed());
++    if (acknowledgePresentedMessages(chatIsExposed()))
++        saveHistory();
 +
 +    switch (view.page) {
 +    case Page::Chat:
@@ -4170,7 +4244,8 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +{
 +    syncChannel();
 +    expirePendingSends();
-+    refreshLocationTransmissions();
++    if (refreshLocationTransmissions())
++        historyDirty = true;
 +
 +    const auto page = channelAvailable() ? view.page : Page::Setup;
 +    const auto presets = page == Page::Quick ? loadPresets() : std::vector<std::string>();
@@ -4236,7 +4311,10 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +                                         true,
 +                                         PagerFamilyBrightness::getMode(),
 +                                         PagerFamilyBrightness::current()};
++    const size_t unreadBeforeDrawing = trackReadVisibility ? unreadRows() : 0;
 +    const int maxScrollY = PagerFamilyChatView::drawFrame(display, x, y, frame);
++    if (trackReadVisibility && unreadRows() < unreadBeforeDrawing)
++        historyDirty = true;
 +    if (fullFrame)
 +        markPendingUnread();
 +    view.latestChatPainted = page == Page::Chat && screenAwake && screen && screen->isFamilyFrameActive() &&
@@ -4277,12 +4355,15 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +    if (view.readFramePending) {
 +        view.readFramePending = false;
 +        if (chatIsExposed()) {
-+            acknowledgePresentedMessages(true);
-+            if (std::none_of(messages.begin(), messages.end(),
-+                             [](const auto &message) { return message.unread != UnreadState::Read; }))
++            const bool justAcknowledged = acknowledgePresentedMessages(true);
++            if (unreadRows() == 0)
 +                PagerFamilyReminder::onConversationRead();
++            if (justAcknowledged)
++                historyDirty = true;
 +        }
 +    }
++    if (historyDirty)
++        saveHistory(); // One write for any status and read-state changes in this frame.
 +    if (!view.confirmFramePending)
 +        return;
 +    view.confirmFramePending = false;
@@ -4852,16 +4933,17 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..b94e3b76b0426fb45812efcb8a0e1128
 
 diff --git a/src/graphics/PagerFamilyLocation.cpp b/src/graphics/PagerFamilyLocation.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..c89f4aba6c01b10d75e0a2013bc9b1bbfae4a5e3
+index 0000000000000000000000000000000000000000..fa6bbb35b123cf3ffc554f4d0a4f7174de50137d
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.cpp
-@@ -0,0 +1,547 @@
+@@ -0,0 +1,578 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
 +
 +#include "PagerFamilyLocation.h"
 +#include "PagerFamilyChannel.h"
++#include "PagerFamilyHistoryStore.h"
 +#include "PagerFamilyLocationData.h"
 +#include "PagerFamilyStockPosition.h"
 +#include "concurrency/LockGuard.h"
@@ -4881,6 +4963,7 @@ index 0000000000000000000000000000000000000000..c89f4aba6c01b10d75e0a2013bc9b1bb
 +{
 +
 +namespace Data = PagerFamilyLocationData;
++namespace History = PagerFamilyHistoryStore;
 +constexpr uint8_t magic[] = {'F', 'P', 'L', 1};
 +constexpr size_t bodySize = sizeof(magic) + std::tuple_size<Data::Payload>::value;
 +constexpr size_t tagSize = 16;
@@ -5006,9 +5089,29 @@ index 0000000000000000000000000000000000000000..c89f4aba6c01b10d75e0a2013bc9b1bb
 +        transmissions = {};
 +        nextTransmission = 0;
 +        cache.setScope(candidate.index >= 0 ? generation : 0);
++        if (candidate.index >= 0) {
++            History::Bytes stored;
++            if (History::load(History::Record::Locations, stored))
++                cache.restore(stored.data(), stored.size());
++        }
 +        lastReceiveStatus = ReceiveStatus::Waiting;
 +    }
 +    return activeChannel.index >= 0 ? generation : 0;
++}
++
++void saveHistory()
++{
++    const auto stored = cache.snapshot();
++    if (!stored.empty())
++        History::save(History::Record::Locations, stored);
++}
++
++bool finishDeferred(Data::Clock now)
++{
++    bool accepted = false;
++    if (cache.finishDeferred(now, &accepted))
++        lastReceiveStatus = ReceiveStatus::TimestampRejected;
++    return accepted;
 +}
 +
 +bool sharing()
@@ -5278,13 +5381,13 @@ index 0000000000000000000000000000000000000000..c89f4aba6c01b10d75e0a2013bc9b1bb
 +    concurrency::LockGuard guard(&stateLock());
 +    const Data::Clock now{sample.nowUtc, monotonicMs()};
 +    const bool privateFamily = syncChannel() != 0;
-+    if (cache.finishDeferred(now))
-+        lastReceiveStatus = ReceiveStatus::TimestampRejected;
++    if (finishDeferred(now))
++        saveHistory();
 +
 +    std::array<const Data::Entry *, Data::MAX_LOCATIONS> eligible{};
 +    size_t total = 0;
 +    for (const auto &entry : cache.entries()) {
-+        if (entry.sender && (!entry.position.sampleUtc || entry.ageAtReceipt != Data::UNKNOWN_AGE_SECONDS))
++        if (entry.sender && (entry.restored || !entry.position.sampleUtc || entry.ageAtReceipt != Data::UNKNOWN_AGE_SECONDS))
 +            eligible[total++] = &entry;
 +    }
 +
@@ -5369,29 +5472,38 @@ index 0000000000000000000000000000000000000000..c89f4aba6c01b10d75e0a2013bc9b1bb
 +    if (packet.to != NODENUM_BROADCAST && !(stockPosition && isToUs(&packet)))
 +        return;
 +    const auto now = clock();
-+    cache.finishDeferred(now);
++    const bool promoted = finishDeferred(now);
 +    Data::Position position;
 +    if (stockPosition) {
 +        const auto result = PagerFamilyStockPosition::decode(packet, position);
 +        if (result == PagerFamilyStockPosition::DecodeResult::Untimed) {
-+            cache.acceptUntimed(packet.from, packet.id, position, now.monotonicMs);
++            if (cache.acceptUntimed(packet.from, packet.id, position, now.monotonicMs) || promoted)
++                saveHistory();
 +            lastReceiveStatus = ReceiveStatus::Waiting;
 +            return;
 +        }
 +        if (result == PagerFamilyStockPosition::DecodeResult::Invalid) {
 +            lastReceiveStatus = ReceiveStatus::MissingFix;
++            if (promoted)
++                saveHistory();
 +            return;
 +        }
 +    } else if (!authenticLegacyRecord(packet, activeChannel) ||
 +               !Data::decode(packet.decoded.payload.bytes + sizeof(magic), std::tuple_size<Data::Payload>::value, position)) {
++        if (promoted)
++            saveHistory();
 +        return;
 +    }
++    bool accepted = false;
 +    if (!now.utc) {
 +        cache.defer(packet.from, position, now.monotonicMs);
 +        lastReceiveStatus = ReceiveStatus::TimeRequired;
 +    } else {
-+        lastReceiveStatus = cache.accept(packet.from, position, now) ? ReceiveStatus::Waiting : ReceiveStatus::TimestampRejected;
++        accepted = cache.accept(packet.from, position, now);
++        lastReceiveStatus = accepted ? ReceiveStatus::Waiting : ReceiveStatus::TimestampRejected;
 +    }
++    if (accepted || promoted)
++        saveHistory();
 +}
 +
 +void channelChanged()
@@ -5471,10 +5583,10 @@ index 0000000000000000000000000000000000000000..5772229dca2b7275ff955d60406ef820
 +#endif
 diff --git a/src/graphics/PagerFamilyLocationData.cpp b/src/graphics/PagerFamilyLocationData.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..174dfbac02fb2893a2a47110e887164f8adc3175
+index 0000000000000000000000000000000000000000..a52c7e73af0e0a5840f8de52b1295d1d6819dda8
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocationData.cpp
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,375 @@
 +#include "graphics/PagerFamilyLocationData.h"
 +#include <algorithm>
 +#include <cmath>
@@ -5485,6 +5597,9 @@ index 0000000000000000000000000000000000000000..174dfbac02fb2893a2a47110e887164f
 +{
 +
 +constexpr uint8_t WIRE_VERSION = 1;
++constexpr uint8_t SNAPSHOT_VERSION = 1;
++constexpr size_t SNAPSHOT_HEADER_BYTES = 6;
++constexpr size_t SNAPSHOT_ENTRY_BYTES = 24;
 +constexpr int32_t MAX_LATITUDE_I = 900000000;
 +constexpr int32_t MAX_LONGITUDE_I = 1800000000;
 +constexpr uint32_t MIN_VALID_UTC = 946684800;
@@ -5631,6 +5746,7 @@ index 0000000000000000000000000000000000000000..174dfbac02fb2893a2a47110e887164f
 +    scope = token;
 +    evictedSampleFloor = 0;
 +    hasDeferred = false;
++    hasUnanchoredHistory = false;
 +    locations.fill({});
 +}
 +
@@ -5702,14 +5818,34 @@ index 0000000000000000000000000000000000000000..174dfbac02fb2893a2a47110e887164f
 +    hasDeferred = true;
 +}
 +
-+bool Cache::finishDeferred(Clock now)
++bool Cache::finishDeferred(Clock now, bool *accepted)
 +{
++    if (accepted)
++        *accepted = false;
++
++    // A monotonic clock from before a restart cannot be reused. Anchor a
++    // restored fix's age once UTC is trusted again, without inventing a
++    // receipt time or letting later clock changes make a report younger.
++    if (hasUnanchoredHistory && now.utc >= MIN_VALID_UTC) {
++        hasUnanchoredHistory = false;
++        for (auto &entry : locations) {
++            if (!entry.restored || !entry.position.sampleUtc || entry.ageAtReceipt != UNKNOWN_AGE_SECONDS)
++                continue;
++            const auto age = sampleAge(entry.position, now.utc);
++            if (age == UNKNOWN_AGE_SECONDS) {
++                hasUnanchoredHistory = true;
++                continue;
++            }
++            entry.ageAtReceipt = age;
++            entry.receivedMs = now.monotonicMs;
++        }
++    }
 +    if (!hasDeferred)
 +        return false;
 +    hasDeferred = false;
 +    bool rejectedTimestamp = false;
 +    for (auto &entry : locations) {
-+        if (!entry.sender || entry.ageAtReceipt != UNKNOWN_AGE_SECONDS || !entry.position.sampleUtc)
++        if (!entry.sender || entry.restored || entry.ageAtReceipt != UNKNOWN_AGE_SECONDS || !entry.position.sampleUtc)
 +            continue;
 +        if (now.monotonicMs < entry.receivedMs || now.monotonicMs - entry.receivedMs >= MAX_CLOCK_WAIT_MS) {
 +            entry = {};
@@ -5728,9 +5864,74 @@ index 0000000000000000000000000000000000000000..174dfbac02fb2893a2a47110e887164f
 +            const auto deferredSeconds = static_cast<uint32_t>((now.monotonicMs - entry.receivedMs) / 1000);
 +            entry.ageAtReceipt = age - std::min(age, deferredSeconds);
 +            entry.lastTimedSampleUtc = entry.position.sampleUtc;
++            if (accepted)
++                *accepted = true;
 +        }
 +    }
 +    return rejectedTimestamp;
++}
++
++std::vector<uint8_t> Cache::snapshot() const
++{
++    if (!scope)
++        return {};
++    const auto accepted = [](const Entry &entry) {
++        return entry.sender && (entry.position.sampleUtc ? entry.lastTimedSampleUtc == entry.position.sampleUtc
++                                                        : entry.lastUntimedPacketId != 0);
++    };
++    const auto count = static_cast<size_t>(std::count_if(locations.begin(), locations.end(), accepted));
++    std::vector<uint8_t> bytes(SNAPSHOT_HEADER_BYTES + count * SNAPSHOT_ENTRY_BYTES);
++    bytes[0] = SNAPSHOT_VERSION;
++    bytes[1] = static_cast<uint8_t>(count);
++    writeLe32(bytes.data() + 2, evictedSampleFloor);
++    auto *out = bytes.data() + SNAPSHOT_HEADER_BYTES;
++    for (const auto &entry : locations) {
++        if (!accepted(entry))
++            continue;
++        writeLe32(out, entry.sender);
++        writeLe32(out + 4, static_cast<uint32_t>(entry.position.latitudeI));
++        writeLe32(out + 8, static_cast<uint32_t>(entry.position.longitudeI));
++        writeLe32(out + 12, entry.position.sampleUtc);
++        writeLe32(out + 16, entry.lastTimedSampleUtc);
++        writeLe32(out + 20, entry.lastUntimedPacketId);
++        out += SNAPSHOT_ENTRY_BYTES;
++    }
++    return bytes;
++}
++
++bool Cache::restore(const uint8_t *bytes, size_t length)
++{
++    if (!scope || !bytes || length < SNAPSHOT_HEADER_BYTES || bytes[0] != SNAPSHOT_VERSION)
++        return false;
++    const size_t count = bytes[1];
++    if (count > MAX_LOCATIONS || length != SNAPSHOT_HEADER_BYTES + count * SNAPSHOT_ENTRY_BYTES)
++        return false;
++
++    const auto floor = readLe32(bytes + 2);
++    if (floor && floor < MIN_VALID_UTC)
++        return false;
++
++    std::array<Entry, MAX_LOCATIONS> restored{};
++    for (size_t i = 0; i < count; ++i) {
++        const auto *in = bytes + SNAPSHOT_HEADER_BYTES + i * SNAPSHOT_ENTRY_BYTES;
++        const auto sender = readLe32(in);
++        const Position position{readSignedLe32(in + 4), readSignedLe32(in + 8), readLe32(in + 12)};
++        const auto lastTimed = readLe32(in + 16);
++        const auto lastUntimed = readLe32(in + 20);
++        if (!sender || sender == UINT32_MAX || !validCoordinates({position.latitudeI, position.longitudeI}) ||
++            (lastTimed && lastTimed < MIN_VALID_UTC) ||
++            (position.sampleUtc ? !valid(position) || position.sampleUtc != lastTimed : !lastUntimed) ||
++            std::any_of(restored.begin(), restored.begin() + i, [&](const Entry &entry) { return entry.sender == sender; }))
++            return false;
++        restored[i] = {sender, position, 0, UNKNOWN_AGE_SECONDS, lastTimed, lastUntimed, true};
++    }
++
++    locations = restored;
++    evictedSampleFloor = floor;
++    hasDeferred = false;
++    hasUnanchoredHistory = std::any_of(restored.begin(), restored.end(),
++                                       [](const Entry &entry) { return entry.position.sampleUtc != 0; });
++    return true;
 +}
 +
 +View describe(const Entry &entry, const Position *ownPosition, Clock now)
@@ -5751,7 +5952,8 @@ index 0000000000000000000000000000000000000000..174dfbac02fb2893a2a47110e887164f
 +        return view;
 +
 +    const uint64_t elapsed = (now.monotonicMs - entry.receivedMs) / 1000;
-+    view.reportAgeSeconds = static_cast<uint32_t>(std::min<uint64_t>(elapsed, UNKNOWN_AGE_SECONDS - 1));
++    if (!entry.restored)
++        view.reportAgeSeconds = static_cast<uint32_t>(std::min<uint64_t>(elapsed, UNKNOWN_AGE_SECONDS - 1));
 +    const auto navigation = origin.to({entry.position.latitudeI, entry.position.longitudeI});
 +    view.hasDistance = navigation.hasDistance;
 +    view.distanceMeters = navigation.distanceMeters;
@@ -5762,16 +5964,17 @@ index 0000000000000000000000000000000000000000..174dfbac02fb2893a2a47110e887164f
 +} // namespace graphics::PagerFamilyLocationData
 diff --git a/src/graphics/PagerFamilyLocationData.h b/src/graphics/PagerFamilyLocationData.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..2a3eaeffd9f0c4cdcee849bd92991b1dab3297f2
+index 0000000000000000000000000000000000000000..42efed3f490709869ab21c3eca4b3fbce60444a0
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocationData.h
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,106 @@
 +#pragma once
 +
 +#include <array>
 +#include <cstddef>
 +#include <cstdint>
 +#include <limits>
++#include <vector>
 +
 +namespace graphics::PagerFamilyLocationData
 +{
@@ -5833,6 +6036,7 @@ index 0000000000000000000000000000000000000000..2a3eaeffd9f0c4cdcee849bd92991b1d
 +    uint32_t ageAtReceipt = 0;
 +    uint32_t lastTimedSampleUtc = 0;
 +    uint32_t lastUntimedPacketId = 0;
++    bool restored = false;
 +};
 +
 +struct View {
@@ -5851,7 +6055,9 @@ index 0000000000000000000000000000000000000000..2a3eaeffd9f0c4cdcee849bd92991b1d
 +    bool accept(uint32_t sender, const Position &position, Clock now);
 +    bool acceptUntimed(uint32_t sender, uint32_t packetId, const Position &position, uint64_t receivedMs);
 +    void defer(uint32_t sender, const Position &position, uint64_t receivedMs);
-+    bool finishDeferred(Clock now);
++    bool finishDeferred(Clock now, bool *accepted = nullptr);
++    std::vector<uint8_t> snapshot() const;
++    bool restore(const uint8_t *bytes, size_t length);
 +    const std::array<Entry, MAX_LOCATIONS> &entries() const { return locations; }
 +
 +  private:
@@ -5860,6 +6066,7 @@ index 0000000000000000000000000000000000000000..2a3eaeffd9f0c4cdcee849bd92991b1d
 +    uint64_t scope = 0;
 +    uint32_t evictedSampleFloor = 0;
 +    bool hasDeferred = false;
++    bool hasUnanchoredHistory = false;
 +    std::array<Entry, MAX_LOCATIONS> locations{};
 +};
 +
@@ -6077,21 +6284,22 @@ index 13f98299f93d8d3dddcdf014d1dd666591c73c0e..1dfa3b79d0e8244d4c5761086482f0ab
              // parsing was successful, print for debugging
              printPacket("reprocessPacket(DUP)", p);
 diff --git a/src/mesh/NodeDB.cpp b/src/mesh/NodeDB.cpp
-index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..282054ae8a6928b2396430792385ad73a4c11c07 100644
+index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..76e717002881a8948d9ec04ab5e1a371cf0b540f 100644
 --- a/src/mesh/NodeDB.cpp
 +++ b/src/mesh/NodeDB.cpp
-@@ -32,6 +32,10 @@
+@@ -32,6 +32,11 @@
  #include <power/PowerHAL.h>
  #include <vector>
- 
+
 +#ifdef PAGER_FAMILY_UI
 +#include "graphics/PagerFamilyHomeStore.h"
++#include "graphics/PagerFamilyHistoryStore.h"
 +#endif
 +
  #ifdef ARCH_ESP32
  #if HAS_WIFI
  #include "mesh/wifi/WiFiAPClient.h"
-@@ -309,6 +313,12 @@ NodeDB::NodeDB()
+@@ -309,6 +314,12 @@ NodeDB::NodeDB()
      meshtastic_NodeInfoLite *info = getOrCreateMeshNode(getNodeNum());
      info->user = TypeConversions::ConvertToUserLite(owner);
      info->has_user = true;
@@ -6101,10 +6309,10 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..282054ae8a6928b2396430792385ad73
 +    info->position = meshtastic_PositionLite_init_default;
 +    info->has_position = false;
 +#endif
- 
+
      // If node database has not been saved for the first time, save it now
  #ifdef FSCom
-@@ -433,7 +443,7 @@ NodeDB::NodeDB()
+@@ -433,7 +444,7 @@ NodeDB::NodeDB()
  #ifdef USERPREFS_FIRMWARE_EDITION
      myNodeInfo.firmware_edition = USERPREFS_FIRMWARE_EDITION;
  #endif
@@ -6113,7 +6321,7 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..282054ae8a6928b2396430792385ad73
      if (myNodeInfo.reboot_count == 1) { // Check if First boot ever or after Factory Reset.
          meshtastic_Position fixedGPS = meshtastic_Position_init_default;
  #ifdef USERPREFS_FIXED_GPS_LAT
-@@ -509,6 +519,12 @@ void NodeDB::resetRadioConfig(bool is_fresh_install)
+@@ -509,6 +520,13 @@ void NodeDB::resetRadioConfig(bool is_fresh_install)
  bool NodeDB::factoryReset(bool eraseBleBonds)
  {
      LOG_INFO("Perform factory reset!");
@@ -6122,11 +6330,12 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..282054ae8a6928b2396430792385ad73
 +        LOG_ERROR("Could not clear saved Home");
 +        return false;
 +    }
++    graphics::PagerFamilyHistoryStore::suspendForFactoryReset();
 +#endif
      // first, remove the "/prefs" (this removes most prefs)
      spiLock->lock();
      rmDir("/prefs"); // this uses spilock internally...
-@@ -540,8 +556,15 @@ bool NodeDB::factoryReset(bool eraseBleBonds)
+@@ -540,8 +558,15 @@ bool NodeDB::factoryReset(bool eraseBleBonds)
          LOG_INFO("Erase BLE bonds");
  #ifdef ARCH_ESP32
          // This will erase what's in NVS including ssl keys, persistent variables and ble pairing
@@ -6142,7 +6351,7 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..282054ae8a6928b2396430792385ad73
  #ifdef ARCH_NRF52
          LOG_INFO("Clear bluetooth bonds!");
          bond_print_list(BLE_GAP_ROLE_PERIPH);
-@@ -1076,10 +1099,17 @@ void NodeDB::removeNodeByNum(NodeNum nodeNum)
+@@ -1076,10 +1101,17 @@ void NodeDB::removeNodeByNum(NodeNum nodeNum)
  void NodeDB::clearLocalPosition()
  {
      meshtastic_NodeInfoLite *node = getMeshNode(nodeDB->getNodeNum());
@@ -6160,7 +6369,7 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..282054ae8a6928b2396430792385ad73
      setLocalPosition(meshtastic_Position_init_default);
      localPositionUpdatedSinceBoot = false;
  }
-@@ -1649,27 +1679,22 @@ const meshtastic_NodeInfoLite *NodeDB::readNextMeshNode(uint32_t &readIndex)
+@@ -1649,27 +1681,22 @@ const meshtastic_NodeInfoLite *NodeDB::readNextMeshNode(uint32_t &readIndex)
          return NULL;
  }
 
@@ -6197,7 +6406,7 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..282054ae8a6928b2396430792385ad73
  }
 
  int8_t getHopsAway(const meshtastic_MeshPacket &p, int8_t defaultIfUnknown)
-@@ -1693,16 +1718,13 @@ int8_t getHopsAway(const meshtastic_MeshPacket &p, int8_t defaultIfUnknown)
+@@ -1693,16 +1720,13 @@ int8_t getHopsAway(const meshtastic_MeshPacket &p, int8_t defaultIfUnknown)
 
  size_t NodeDB::getNumOnlineMeshNodes(bool localOnly)
  {
@@ -6219,7 +6428,7 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..282054ae8a6928b2396430792385ad73
      return numseen;
  }
 
-@@ -1713,6 +1735,10 @@ size_t NodeDB::getNumOnlineMeshNodes(bool localOnly)
+@@ -1713,6 +1737,10 @@ size_t NodeDB::getNumOnlineMeshNodes(bool localOnly)
   */
  void NodeDB::updatePosition(uint32_t nodeId, const meshtastic_Position &p, RxSource src)
  {
@@ -6230,7 +6439,7 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..282054ae8a6928b2396430792385ad73
      meshtastic_NodeInfoLite *info = getOrCreateMeshNode(nodeId);
      if (!info) {
          return;
-@@ -1736,7 +1762,11 @@ void NodeDB::updatePosition(uint32_t nodeId, const meshtastic_Position &p, RxSou
+@@ -1736,7 +1764,11 @@ void NodeDB::updatePosition(uint32_t nodeId, const meshtastic_Position &p, RxSou
          // recorded based on the packet rxTime
          //
          // FIXME perhaps handle RX_SRC_USER separately?
@@ -6239,10 +6448,10 @@ index 8b47c102e74419dcf18c4b7d04c3a090c2162acc..282054ae8a6928b2396430792385ad73
 +#else
          LOG_INFO("updatePosition REMOTE node=0x%x time=%u lat=%d lon=%d", nodeId, p.time, p.latitude_i, p.longitude_i);
 +#endif
- 
+
          // First, back up fields that we want to protect from overwrite
          uint32_t tmp_time = info->position.time;
-@@ -2028,27 +2058,26 @@ void NodeDB::sortMeshDB()
+@@ -2028,27 +2060,26 @@ void NodeDB::sortMeshDB()
  {
      if (!sortingIsPaused && (lastSort == 0 || !Throttle::isWithinTimespanMs(lastSort, 1000 * 5))) {
          lastSort = millis();
@@ -14022,7 +14231,7 @@ index 0000000000000000000000000000000000000000..2657e1ac3d1b598ff9e954453e1e1763
 +#endif
 diff --git a/src/graphics/PagerFamilyBrightness.h b/src/graphics/PagerFamilyBrightness.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..d43b1c5f88af104b40475ae62812110e35cdd56b
+index 0000000000000000000000000000000000000000..9aa64917daa499bf56d298b885efb3ec8bc1fc4d
 --- /dev/null
 +++ b/src/graphics/PagerFamilyBrightness.h
 @@ -0,0 +1,81 @@
@@ -14046,8 +14255,8 @@ index 0000000000000000000000000000000000000000..d43b1c5f88af104b40475ae62812110e
 +
 +// Keep the stored mode codes stable so an app-only update preserves the selected profile.
 +constexpr uint8_t savedLevel(Mode mode) { return mode == Mode::Low ? 64 : mode == Mode::Outdoor ? 254 : 172; }
-+// AW9364 current steps 3, 4 and 11. These are output levels, not persistence codes.
-+constexpr uint8_t level(Mode mode) { return mode == Mode::Low ? 48 : mode == Mode::Outdoor ? 172 : 64; }
++// AW9364 current steps 2, 4 and 8: nominal 2.5, 5 and 10 mA per LED channel.
++constexpr uint8_t level(Mode mode) { return mode == Mode::Low ? 32 : mode == Mode::Outdoor ? 128 : 64; }
 +constexpr Mode fromSavedLevel(uint8_t value)
 +{
 +    return value != 0 && value <= 64 ? Mode::Low : value >= 240 ? Mode::Outdoor : Mode::Normal;
@@ -14181,3 +14390,315 @@ index 0000000000000000000000000000000000000000..2b7a43587ebbb81c3b5e434fee702f8a
 +};
 +
 +} // namespace graphics
+diff --git a/src/graphics/PagerFamilyChatHistory.h b/src/graphics/PagerFamilyChatHistory.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7006e061f5e258b5a650b5c4dc995ec6aa578bb
+--- /dev/null
++++ b/src/graphics/PagerFamilyChatHistory.h
+@@ -0,0 +1,115 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++#include "PagerFamilyChatView.h"
++#include "PagerFamilyHistoryStore.h"
++#include <deque>
++#include <utility>
++
++namespace graphics::PagerFamilyChatHistory
++{
++
++using namespace PagerFamilyChatView;
++using PagerFamilyHistoryStore::Bytes;
++
++constexpr size_t ROW_LIMIT = 40;
++constexpr size_t MAX_TEXT_BYTES = 240; // Incoming mesh text can exceed the local 200-byte compose limit.
++constexpr size_t MAX_NAME_BYTES = 40;
++constexpr size_t ROW_HEADER_BYTES = 13;
++constexpr uint8_t VERSION = 1;
++
++inline Delivery storedDelivery(Delivery delivery)
++{
++    return delivery == Delivery::Pending ? Delivery::Unconfirmed : delivery;
++}
++
++inline LocationStatus storedLocation(LocationStatus location)
++{
++    return location == LocationStatus::Queued ? LocationStatus::TxUnconfirmed : location;
++}
++
++inline bool encode(const std::deque<ChatMessage> &messages, Bytes &result)
++{
++    if (messages.size() > ROW_LIMIT)
++        return false;
++    size_t size = 2 + messages.size() * ROW_HEADER_BYTES;
++    for (const auto &message : messages) {
++        if (message.text.empty() || message.text.size() > MAX_TEXT_BYTES || message.sender.size() > MAX_NAME_BYTES)
++            return false;
++        size += message.text.size() + message.sender.size();
++    }
++    result.clear();
++    result.reserve(size);
++    result.push_back(VERSION);
++    result.push_back(static_cast<uint8_t>(messages.size()));
++    const auto put32 = [&](uint32_t value) {
++        for (unsigned shift = 0; shift < 32; shift += 8)
++            result.push_back(static_cast<uint8_t>(value >> shift));
++    };
++    for (const auto &message : messages) {
++        put32(message.sourceNode);
++        put32(message.packetId);
++        result.push_back((message.outgoing ? 1 : 0) | (message.unread != UnreadState::Read ? 2 : 0));
++        result.push_back(static_cast<uint8_t>(storedDelivery(message.delivery)));
++        result.push_back(static_cast<uint8_t>(storedLocation(message.location)));
++        result.push_back(static_cast<uint8_t>(message.text.size()));
++        result.push_back(static_cast<uint8_t>(message.sender.size()));
++        result.insert(result.end(), message.text.begin(), message.text.end());
++        result.insert(result.end(), message.sender.begin(), message.sender.end());
++    }
++    return true;
++}
++
++inline bool decode(const Bytes &bytes, std::deque<ChatMessage> &messages)
++{
++    if (bytes.size() < 2 || bytes[0] != VERSION || bytes[1] > ROW_LIMIT)
++        return false;
++    size_t offset = 2;
++    const auto get32 = [&] {
++        uint32_t value = 0;
++        for (unsigned shift = 0; shift < 32; shift += 8)
++            value |= static_cast<uint32_t>(bytes[offset++]) << shift;
++        return value;
++    };
++    std::deque<ChatMessage> restored;
++    for (unsigned i = 0; i < bytes[1]; ++i) {
++        if (bytes.size() - offset < ROW_HEADER_BYTES)
++            return false;
++        ChatMessage message;
++        message.sourceNode = get32();
++        message.packetId = get32();
++        const uint8_t flags = bytes[offset++];
++        const uint8_t delivery = bytes[offset++];
++        const uint8_t location = bytes[offset++];
++        const size_t textSize = bytes[offset++];
++        const size_t nameSize = bytes[offset++];
++        if (flags > 3 || delivery > static_cast<uint8_t>(Delivery::Unconfirmed) ||
++            location > static_cast<uint8_t>(LocationStatus::TxUnconfirmed) || textSize == 0 ||
++            textSize > MAX_TEXT_BYTES || nameSize > MAX_NAME_BYTES || bytes.size() - offset < textSize + nameSize)
++            return false;
++        message.outgoing = (flags & 1u) != 0;
++        if (message.outgoing ? (message.sourceNode || !message.packetId || nameSize || (flags & 2u) ||
++                                delivery == static_cast<uint8_t>(Delivery::None))
++                             : (!message.sourceNode || !nameSize || delivery != static_cast<uint8_t>(Delivery::None) ||
++                                location != static_cast<uint8_t>(LocationStatus::Off)))
++            return false;
++        message.unread = (flags & 2u) ? UnreadState::Unread : UnreadState::Read;
++        message.delivery = storedDelivery(static_cast<Delivery>(delivery));
++        message.location = storedLocation(static_cast<LocationStatus>(location));
++        const auto *start = reinterpret_cast<const char *>(bytes.data() + offset);
++        message.text.assign(start, textSize);
++        message.sender.assign(start + textSize, nameSize);
++        offset += textSize + nameSize;
++        message.restored = true;
++        restored.push_back(std::move(message));
++    }
++    if (bytes.size() != offset)
++        return false;
++    messages = std::move(restored); // A corrupt record never leaves a partial history.
++    return true;
++}
++
++} // namespace graphics::PagerFamilyChatHistory
++
++#endif
+diff --git a/src/graphics/PagerFamilyHistoryStore.cpp b/src/graphics/PagerFamilyHistoryStore.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5aa2147fb1239cc4f5029cf9475b3c349b34bed6
+--- /dev/null
++++ b/src/graphics/PagerFamilyHistoryStore.cpp
+@@ -0,0 +1,157 @@
++#include "configuration.h"
++
++#ifdef PAGER_FAMILY_UI
++
++#include "PagerFamilyHistoryStore.h"
++#include "FSCommon.h"
++#include "PagerFamilyChannel.h"
++#include "SPILock.h"
++#include "concurrency/LockGuard.h"
++#include "power/PowerHAL.h"
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <mbedtls/md.h>
++#include <mbedtls/platform_util.h>
++
++namespace graphics::PagerFamilyHistoryStore
++{
++namespace
++{
++
++constexpr size_t headerSize = 5;
++constexpr size_t tagSize = 32;
++constexpr size_t overhead = headerSize + tagSize;
++
++struct RecordFile {
++    const char *path;
++    const char *temporary;
++    size_t maxPayload;
++};
++
++RecordFile fileFor(Record record)
++{
++    switch (record) {
++    case Record::Messages: return {"/prefs/family-chat.bin", "/prefs/family-chat.tmp", 12 * 1024};
++    case Record::Locations: return {"/prefs/family-fixes.bin", "/prefs/family-fixes.tmp", 1024};
++    }
++    return {nullptr, nullptr, 0};
++}
++
++std::array<uint8_t, headerSize> header(Record record)
++{
++    return {'K', 'S', 'H', 1, static_cast<uint8_t>(record)};
++}
++
++concurrency::Lock &storageLock()
++{
++    static concurrency::Lock lock;
++    return lock;
++}
++
++bool suspended = false;
++
++bool tag(const Bytes &data, uint8_t *out)
++{
++    std::array<uint8_t, 32> key{};
++    size_t length = 0;
++    if (!PagerFamilyChannel::copyHistoryKey(key, length))
++        return false;
++    const auto *sha = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
++    const bool okay = sha && mbedtls_md_hmac(sha, key.data(), length, data.data(), data.size() - tagSize, out) == 0;
++    mbedtls_platform_zeroize(key.data(), key.size());
++    return okay;
++}
++
++bool matchesTag(const Bytes &data)
++{
++    std::array<uint8_t, tagSize> reference{};
++    if (!tag(data, reference.data()))
++        return false;
++    uint8_t differences = 0;
++    for (size_t i = 0; i < reference.size(); ++i)
++        differences |= reference[i] ^ data[data.size() - tagSize + i];
++    return differences == 0;
++}
++
++bool readVerifiedTemporary(const char *name, const Bytes &bytes)
++{
++    auto file = FSCom.open(name, FILE_O_READ);
++    if (!file || file.size() != bytes.size())
++        return false;
++    std::array<uint8_t, 256> chunk{};
++    for (size_t offset = 0; offset < bytes.size();) {
++        const auto count = std::min(chunk.size(), bytes.size() - offset);
++        if (file.read(chunk.data(), count) != count || std::memcmp(chunk.data(), bytes.data() + offset, count) != 0)
++            return false;
++        offset += count;
++    }
++    return true;
++}
++
++} // namespace
++
++bool load(Record record, Bytes &payload)
++{
++    payload.clear();
++    concurrency::LockGuard guard(&storageLock());
++    const auto location = fileFor(record);
++    if (suspended || !location.path)
++        return false;
++    Bytes bytes;
++    {
++        concurrency::LockGuard fs(spiLock);
++        auto file = FSCom.open(location.path, FILE_O_READ);
++        if (!file || file.size() <= overhead || file.size() > overhead + location.maxPayload)
++            return false;
++        bytes.resize(file.size());
++        if (file.read(bytes.data(), bytes.size()) != bytes.size())
++            return false;
++    }
++    const auto prefix = header(record);
++    if (!std::equal(prefix.begin(), prefix.end(), bytes.begin()) || !matchesTag(bytes))
++        return false;
++    payload.assign(bytes.begin() + headerSize, bytes.end() - tagSize);
++    return true;
++}
++
++bool save(Record record, const Bytes &payload)
++{
++    concurrency::LockGuard guard(&storageLock());
++    const auto location = fileFor(record);
++    if (suspended || !location.path || payload.empty() || payload.size() > location.maxPayload || !powerHAL_isPowerLevelSafe())
++        return false;
++
++    const auto prefix = header(record);
++    Bytes bytes;
++    bytes.reserve(overhead + payload.size());
++    bytes.insert(bytes.end(), prefix.begin(), prefix.end());
++    bytes.insert(bytes.end(), payload.begin(), payload.end());
++    bytes.resize(bytes.size() + tagSize);
++    if (!tag(bytes, bytes.data() + bytes.size() - tagSize))
++        return false;
++
++    // This target uses internal ESP32 LittleFS. Keep the prior file until a complete,
++    // read-back-verified snapshot can atomically replace it.
++    concurrency::LockGuard fs(spiLock);
++    auto file = FSCom.open(location.temporary, FILE_O_WRITE);
++    if (!file)
++        return false;
++    const bool written = file.write(bytes.data(), bytes.size()) == bytes.size();
++    file.flush();
++    file.close();
++    if (written && readVerifiedTemporary(location.temporary, bytes) && FSCom.rename(location.temporary, location.path))
++        return true;
++    FSCom.remove(location.temporary);
++    return false;
++}
++
++void suspendForFactoryReset()
++{
++    concurrency::LockGuard guard(&storageLock());
++    suspended = true;
++}
++
++} // namespace graphics::PagerFamilyHistoryStore
++
++#endif
+diff --git a/src/graphics/PagerFamilyHistoryStore.h b/src/graphics/PagerFamilyHistoryStore.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d34f939e52ce9964a2a0beaf9ed321dd13c5a36e
+--- /dev/null
++++ b/src/graphics/PagerFamilyHistoryStore.h
+@@ -0,0 +1,22 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++#include <cstdint>
++#include <vector>
++
++namespace graphics::PagerFamilyHistoryStore
++{
++
++enum class Record : uint8_t { Messages = 1, Locations = 2 };
++using Bytes = std::vector<uint8_t>;
++
++// Internal flash only. Records are authenticated against the current Family key, not exported or sent.
++bool load(Record record, Bytes &payload);
++bool save(Record record, const Bytes &payload);
++// The normal factory reset removes /prefs. Stop any pending update from recreating a deleted file.
++void suspendForFactoryReset();
++
++} // namespace graphics::PagerFamilyHistoryStore
++
++#endif

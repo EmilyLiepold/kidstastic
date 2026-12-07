@@ -67,6 +67,8 @@ The updater follows the [latest published release](https://github.com/EmilyLiepo
 
 ## Unread message reminder
 
+The Pager keeps its last 40 Family messages and last reports for up to 12 peers in its internal storage across ordinary reboots. History is bound to the Family key on this device. It is not transmitted again, and restored rows do not replay alerts. The age of a restored fix may be unknown until the Pager regains GPS time. A factory reset removes the local history.
+
 Unread Family messages remind you every two minutes until you view them in Family chat. A key or wheel action away from the chat does not clear the reminder. A message that arrives in the already-visible chat is marked read when its first line is displayed. Reminders use the current Sound or Vibrate setting and respect mute and Off.
 
 ## Emoji in Family messages

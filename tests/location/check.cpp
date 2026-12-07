@@ -1,5 +1,6 @@
 #include "gps/GPS.h"
 #include "graphics/PagerFamilyLocation.h"
+#include "graphics/PagerFamilyHistoryStore.h"
 #include "graphics/PagerFamilyLocationData.h"
 #include "graphics/PagerFamilyStockPosition.h"
 #include "mesh/Channels.h"
@@ -16,6 +17,7 @@
 
 namespace location = graphics::PagerFamilyLocation;
 namespace data = graphics::PagerFamilyLocationData;
+namespace history = graphics::PagerFamilyHistoryStore;
 namespace stock = graphics::PagerFamilyStockPosition;
 using location::ShareStatus;
 
@@ -27,6 +29,32 @@ constexpr uint32_t UTC = 1800000000;
 meshtastic_LocalConfig config{};
 meshtastic_User owner{};
 Channels channels;
+bool historyEnabled = false;
+unsigned historyWrites = 0;
+CryptoKey storedHistoryKey{};
+history::Bytes storedHistory;
+
+bool history::load(Record type, Bytes &bytes)
+{
+    assert(type == Record::Locations);
+    const auto &key = channels.effectiveKeys.at(FAMILY);
+    if (!historyEnabled || storedHistory.empty() || key.length != storedHistoryKey.length ||
+        std::memcmp(key.bytes, storedHistoryKey.bytes, key.length))
+        return false;
+    bytes = storedHistory;
+    return true;
+}
+
+bool history::save(Record type, const Bytes &bytes)
+{
+    assert(type == Record::Locations);
+    if (!historyEnabled)
+        return false;
+    ++historyWrites;
+    storedHistory = bytes;
+    storedHistoryKey = channels.effectiveKeys.at(FAMILY);
+    return true;
+}
 PacketPool packetPool;
 Router radio;
 Router *router = &radio;
@@ -664,6 +692,75 @@ void checkLocationWindows(meshtastic_MeshPacket packet, const CryptoKey &key)
     gpsFix = previousFix;
 }
 
+void checkHistoryReboot(meshtastic_MeshPacket packet, const CryptoKey &key)
+{
+    historyEnabled = true;
+    resetChannels(privateFixture(99));
+    resetChannels(key);
+    assert(memberCount() == 0);
+    auto untimed = packet;
+    packet.from = 88;
+    packet.id = 6000;
+    gpsUtc = UTC + 60;
+    location::receive(packet);
+    assert(memberCount() == 1 && historyWrites == 1);
+    location::receive(packet);
+    assert(historyWrites == 1); // Replays and unrelated channels do not write flash.
+    untimed.channel = OTHER;
+    location::receive(untimed);
+    assert(historyWrites == 1);
+    untimed.channel = FAMILY;
+    untimed.from = 89;
+    untimed.id = 6001;
+    meshtastic_Position fix = meshtastic_Position_init_zero;
+    fix.has_latitude_i = fix.has_longitude_i = true;
+    fix.latitude_i = 100000;
+    fix.longitude_i = 200000;
+    fix.location_source = meshtastic_Position_LocSource_LOC_EXTERNAL;
+    auto stream = pb_ostream_from_buffer(untimed.decoded.payload.bytes, sizeof(untimed.decoded.payload.bytes));
+    assert(pb_encode(&stream, &meshtastic_Position_msg, &fix));
+    untimed.decoded.payload.size = stream.bytes_written;
+    location::receive(untimed);
+    assert(memberCount() == 2 && historyWrites == 2 && storedHistory.size() <= 300);
+
+    const auto oldClock = timerUs;
+    timerUs = 1000;
+    gpsUtc = 0;
+    resetChannels(privateFixture(99)); // Another Family key cannot load the saved file.
+    assert(memberCount() == 0);
+    resetChannels(key); // Recreate the cache from storage with a reset monotonic clock.
+    assert(memberCount() == 2 && historyWrites == 2);
+    std::array<location::FamilyMember, 2> rows{};
+    bool ownFresh = false;
+    assert(location::list(rows.data(), rows.size(), ownFresh) == rows.size() && !ownFresh);
+    for (const auto &row : rows)
+        assert(row.ageSeconds == UINT32_MAX && row.reportAgeSeconds == UINT32_MAX && row.stale);
+    assert(rows[0].sender == packet.from && rows[1].sender == untimed.from);
+
+    gpsUtc = UTC + 400;
+    assert(location::list(rows.data(), rows.size(), ownFresh) == rows.size());
+    assert(rows[0].ageSeconds == 400 && rows[0].stale && rows[0].reportAgeSeconds == UINT32_MAX);
+    assert(rows[1].ageSeconds == UINT32_MAX && rows[1].reportAgeSeconds == UINT32_MAX && rows[1].stale);
+    location::receive(packet);
+    location::receive(untimed);
+    assert(historyWrites == 2);
+    auto later = packet;
+    assert(stock::encode({250000, 50000, UTC + 395}, later));
+    ++later.id;
+    location::receive(later);
+    assert(historyWrites == 3);
+    assert(location::list(rows.data(), rows.size(), ownFresh) == rows.size());
+    assert(rows[0].ageSeconds == 5 && rows[0].reportAgeSeconds == 0 && !rows[0].stale);
+
+    storedHistory.clear(); // Factory reset removes the files in /prefs.
+    resetChannels(privateFixture(99));
+    resetChannels(key);
+    assert(memberCount() == 0);
+    historyEnabled = false;
+    gpsUtc = UTC;
+    timerUs = oldClock;
+}
+
 int main()
 {
     const auto key = privateFixture(20);
@@ -676,5 +773,6 @@ int main()
     const auto peer = checkReceive(sent, key);
     checkUnsafeChannels(peer, key);
     checkLocationWindows(peer, key);
-    std::cout << "Family location backend send binding, stock fixes, legacy authentication, and channel privacy checks passed\n";
+    checkHistoryReboot(sent, key);
+    std::cout << "Family location send/receive privacy and reboot/rekey history checks passed\n";
 }

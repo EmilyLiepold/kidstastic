@@ -248,6 +248,75 @@ void checkDeferredClock()
     assert(std::none_of(cache.entries().begin(), cache.entries().end(), [](const auto &entry) { return entry.sender == 44; }));
 }
 
+void checkHistory()
+{
+    Cache before;
+    before.setScope(42);
+    for (uint32_t sender = 1; sender <= location::MAX_LOCATIONS; ++sender)
+        assert(before.accept(sender, {0, 0, UTC - 200 + sender}, NOW));
+    assert(before.accept(location::MAX_LOCATIONS + 1, {-200000, -700000, UTC - 60}, NOW));
+    assert(!has(before, 1));
+    assert(before.acceptUntimed(2, 51, {200000, 700000, 0}, NOW.monotonicMs + 10));
+    const auto contents = before.snapshot();
+    assert(!contents.empty() && contents.size() <= 300);
+
+    Cache after;
+    assert(!after.restore(contents.data(), contents.size())); // Never restore without a validated scope.
+    after.setScope(7);
+    assert(after.restore(contents.data(), contents.size()));
+    constexpr uint32_t lastSender = location::MAX_LOCATIONS + 1;
+    assert(find(after, lastSender).position.latitudeI == -200000);
+    assert(find(after, lastSender).position.sampleUtc == UTC - 60);
+    assert(find(after, 2).position.sampleUtc == 0);
+    const auto unaware = location::describe(find(after, lastSender), nullptr, {0, 5});
+    assert(unaware.stale && unaware.ageSeconds == location::UNKNOWN_AGE_SECONDS &&
+           unaware.reportAgeSeconds == location::UNKNOWN_AGE_SECONDS && !unaware.hasDistance);
+    assert(!after.finishDeferred({0, 123000})); // Restored reports do not expire like unvalidated deferred packets.
+    assert(has(after, lastSender));
+    bool accepted = true;
+    assert(!after.finishDeferred({UTC + 15, 130000}, &accepted) && !accepted);
+    constexpr Position own{0, 0, UTC};
+    const auto aged = location::describe(find(after, lastSender), &own, {UTC + 15, 130000});
+    assert(aged.ageSeconds == 75 && aged.reportAgeSeconds == location::UNKNOWN_AGE_SECONDS && !aged.stale && aged.hasDistance);
+    const auto agedMore = location::describe(find(after, lastSender), &own, {UTC, 131000});
+    assert(agedMore.ageSeconds == 76 && agedMore.reportAgeSeconds == location::UNKNOWN_AGE_SECONDS);
+    const auto restoredUntimed = location::describe(find(after, 2), &own, {UTC, 131000});
+    assert(restoredUntimed.ageSeconds == location::UNKNOWN_AGE_SECONDS &&
+           restoredUntimed.reportAgeSeconds == location::UNKNOWN_AGE_SECONDS && restoredUntimed.stale &&
+           restoredUntimed.hasDistance);
+    assert(!after.acceptUntimed(2, 51, {200000, 700000, 0}, 131000));
+    assert(!after.accept(2, {0, 0, UTC - 198}, {UTC, 131000}));
+    assert(!after.accept(1, {0, 0, UTC - 199}, {UTC, 131000})); // Evicted persisted replay floor.
+    assert(!after.accept(lastSender, {-200000, -700000, UTC - 60}, {UTC, 131000}));
+
+    for (size_t n = 0; n < contents.size(); ++n)
+        assert(!after.restore(contents.data(), n));
+    auto malformed = contents;
+    malformed[0] = 2; // Unknown version.
+    assert(!after.restore(malformed.data(), malformed.size()));
+    malformed = contents;
+    malformed[1] = 255; // More rows than the bound.
+    assert(!after.restore(malformed.data(), malformed.size()));
+    malformed = contents;
+    std::copy_n(malformed.begin() + 6, 4, malformed.begin() + 6 + 24); // Duplicate sender.
+    assert(!after.restore(malformed.data(), malformed.size()));
+    malformed = contents;
+    std::fill_n(malformed.begin() + 6 + 4, 4, 0x7f); // Invalid latitude.
+    assert(!after.restore(malformed.data(), malformed.size()));
+    assert(after.snapshot() == contents); // Rejected snapshots did not alter the active cache.
+
+    assert(after.accept(lastSender, {500000, 700000, UTC}, {UTC + 20, 135000}));
+    const auto live = location::describe(find(after, lastSender), &own, {UTC + 20, 135000});
+    assert(live.ageSeconds == 20 && live.reportAgeSeconds == 0); // Normal receipt age resumes after a new packet.
+
+    Cache deferred;
+    deferred.setScope(42);
+    deferred.defer(10, {0, 0, UTC}, NOW.monotonicMs);
+    assert(deferred.snapshot().size() == 6); // Never store a timed report before checking trusted UTC.
+    assert(!deferred.finishDeferred(NOW, &accepted) && accepted);
+    assert(deferred.snapshot().size() > 6);
+}
+
 int main()
 {
     checkWireFormat();
@@ -257,5 +326,6 @@ int main()
     checkBoundAndScope();
     checkDistanceAndOwnFix();
     checkDeferredClock();
-    std::cout << "Family location wire format, age/replay, cache scope, and compass checks passed\n";
+    checkHistory();
+    std::cout << "Family location wire format, age/replay, history restore, cache scope, and compass checks passed\n";
 }

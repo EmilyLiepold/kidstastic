@@ -133,8 +133,15 @@ static const struct {
     void clear() const {}
 } *transmitHistory = nullptr;
 
+namespace graphics::PagerFamilyHistoryStore
+{
+unsigned suspends = 0;
+void suspendForFactoryReset() { ++suspends; }
+}
+
 static void rmDir(const char *path)
 {
+    assert(graphics::PagerFamilyHistoryStore::suspends == 1);
     assert(std::string_view(path) == "/prefs");
     ++prefsRemovals;
 }
@@ -252,6 +259,7 @@ static void checkReset(std::string_view scenario)
     assert(node.factoryReset(full) == expectedSuccess);
     assert(fullErases == (full ? 1u : 0u));
     assert(prefsRemovals == (full || expectedSuccess ? 1u : 0u));
+    assert(graphics::PagerFamilyHistoryStore::suspends == prefsRemovals);
     assert(node.saved == (prefsRemovals == 1));
     assert(otherPreference == (!full || failFullErase));
     assert(storedBlob.has_value() == !expectedSuccess);
