@@ -1,0 +1,109 @@
+#include "graphics/PagerBacklight.h"
+
+#include <cassert>
+#include <cstdint>
+#include <iostream>
+
+struct PulseDriver {
+    bool level = false;
+    bool critical = false;
+    uint64_t elapsed = 0, edgeAt = 0, burstAt = 0;
+    unsigned current = 0, pulses = 0, bursts = 0, operations = 0;
+
+    void write(bool next)
+    {
+        ++operations;
+        if (level == next)
+            return;
+        const auto duration = elapsed - edgeAt;
+        if (next) {
+            assert(critical);
+            if (duration >= 2500)
+                current = 16;
+            else {
+                assert(duration >= 1 && duration < 500 && current != 0);
+                current = current == 1 ? 16 : current - 1;
+                ++pulses;
+            }
+        } else if (critical)
+            assert(duration >= 1);
+        edgeAt = elapsed;
+        level = next;
+    }
+
+    void waitUs(uint32_t us)
+    {
+        elapsed += us;
+        if (!level && elapsed - edgeAt >= 2500)
+            current = 0;
+    }
+
+    void beginPulses()
+    {
+        assert(!critical && !level && elapsed - edgeAt >= 2500);
+        burstAt = elapsed;
+        critical = true;
+        ++bursts;
+    }
+
+    void endPulses()
+    {
+        assert(critical && level && elapsed - burstAt >= 30);
+        assert(elapsed - burstAt <= 150); // no 3 ms reset delay with interrupts masked
+        critical = false;
+    }
+};
+
+int main()
+{
+    using graphics::PagerBacklight;
+    static_assert(PagerBacklight::currentStep(0) == 0);
+    static_assert(PagerBacklight::currentStep(1) == 1);
+    static_assert(PagerBacklight::currentStep(64) == 4);
+    static_assert(PagerBacklight::currentStep(172) == 11);
+    static_assert(PagerBacklight::currentStep(254) == 16);
+
+    PagerBacklight backlight;
+    PulseDriver out;
+    backlight.reset(out);
+    backlight.select(out, 64);
+    assert(!out.level && out.bursts == 0);
+    backlight.setAwake(out, true);
+    assert(out.level && out.current == 4 && out.pulses == 12 && out.bursts == 1);
+    auto operations = out.operations;
+    backlight.setAwake(out, true);
+    backlight.select(out, 64);
+    assert(out.operations == operations);
+
+    backlight.select(out, 172);
+    assert(out.current == 11 && out.pulses == 17 && out.bursts == 2);
+    backlight.select(out, 254);
+    assert(out.current == 16 && out.pulses == 17 && out.bursts == 3);
+    backlight.setAwake(out, false);
+    assert(!out.level);
+    operations = out.operations;
+    backlight.select(out, 64);
+    assert(out.operations == operations);
+    backlight.setAwake(out, true); // even a rapid off/on must reset the physical driver correctly
+    assert(out.level && out.current == 4 && out.pulses == 29 && out.bursts == 4);
+    backlight.setAwake(out, false);
+    out.waitUs(3000);
+    assert(!out.level && out.current == 0);
+    backlight.setAwake(out, true);
+    assert(out.current == 4);
+    backlight.reset(out);
+    assert(!out.level);
+    backlight.setAwake(out, true);
+    assert(out.current == 4);
+    backlight.select(out, 0);
+    assert(!out.level);
+    backlight.select(out, 1);
+    assert(out.current == 1);
+
+    for (unsigned step = 2; step <= 16; ++step) {
+        const auto brightness = static_cast<uint8_t>(step * 255 / 16);
+        backlight.select(out, brightness);
+        assert(out.current == step);
+    }
+    std::cout << "AW9364: 16 current steps, display-off, wake restore, repeat suppression and pulse timing passed\n";
+}

@@ -260,10 +260,26 @@ index 39de336ea9c1d7d51b767d253acae2467c233eb0..9e477d4c56d498f476c949ad47c002bf
 
  #else
 diff --git a/src/graphics/TFTDisplay.cpp b/src/graphics/TFTDisplay.cpp
-index ea700ef3eb966e68a2d34ab05763705197f1155d..9a0637b6f6a8a4d16039ba83a974904124f006b2 100644
+index ea700ef3eb966e68a2d34ab05763705197f1155d..baba787279eb3ed3d4ba1a6d7514e82eedfdbda5 100644
 --- a/src/graphics/TFTDisplay.cpp
 +++ b/src/graphics/TFTDisplay.cpp
-@@ -632,6 +632,10 @@ class LGFX : public lgfx::LGFX_Device
+@@ -6,6 +6,15 @@
+ #include "platform/portduino/PortduinoGlue.h"
+ #endif
+
++#if defined(PAGER_FAMILY_UI) && defined(T_LORA_PAGER) && defined(ST7796_CS) && defined(ST7796_BL)
++#define PAGER_PULSE_BACKLIGHT
++#include "PagerBacklight.h"
++#include <driver/gpio.h>
++#include <esp_rom_sys.h>
++#include <freertos/FreeRTOS.h>
++#include <freertos/portmacro.h>
++#endif
++
+ #ifndef TFT_BACKLIGHT_ON
+ #define TFT_BACKLIGHT_ON HIGH
+ #endif
+@@ -632,6 +641,10 @@ class LGFX : public lgfx::LGFX_Device
  static LGFX *tft = nullptr;
 
  #elif defined(ST7796_CS)
@@ -274,7 +290,16 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..9a0637b6f6a8a4d16039ba83a9749041
  #include <LovyanGFX.hpp> // Graphics and font library for ST7796 driver chip
 
  class LGFX : public lgfx::LGFX_Device
-@@ -1154,6 +1158,16 @@ static LGFX *tft = nullptr;
+@@ -695,7 +708,7 @@ class LGFX : public lgfx::LGFX_Device
+             _panel_instance.config(cfg);
+         }
+
+-#ifdef ST7796_BL
++#if defined(ST7796_BL) && !defined(PAGER_PULSE_BACKLIGHT)
+         // Set the backlight control. (delete if not necessary)
+         {
+             auto cfg = _light_instance.config(); // Gets a structure for backlight settings.
+@@ -1154,18 +1167,54 @@ static LGFX *tft = nullptr;
  #include "TFTDisplay.h"
  #include <SPI.h>
 
@@ -291,7 +316,46 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..9a0637b6f6a8a4d16039ba83a9749041
  #ifdef UNPHONE
  #include "unPhone.h"
  extern unPhone unphone;
-@@ -1195,6 +1209,10 @@ TFTDisplay::TFTDisplay(uint8_t address, int sda, int scl, OLEDDISPLAY_GEOMETRY g
+ #endif
+
++#ifdef PAGER_PULSE_BACKLIGHT
++namespace
++{
++class PagerBacklightOutput
++{
++  public:
++    void begin()
++    {
++        gpio_set_level(pin, 0);
++        gpio_set_direction(pin, GPIO_MODE_OUTPUT);
++    }
++    void write(bool on) { gpio_set_level(pin, on); }
++    void waitUs(uint32_t duration) { esp_rom_delay_us(duration); }
++    void beginPulses() { portENTER_CRITICAL(&lock); }
++    void endPulses() { portEXIT_CRITICAL(&lock); }
++
++  private:
++    static constexpr gpio_num_t pin = static_cast<gpio_num_t>(ST7796_BL);
++    portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
++};
++
++graphics::PagerBacklight pagerBacklight;
++PagerBacklightOutput pagerBacklightOutput;
++} // namespace
++#endif
++
+ GpioPin *TFTDisplay::backlightEnable = NULL;
+
+ TFTDisplay::TFTDisplay(uint8_t address, int sda, int scl, OLEDDISPLAY_GEOMETRY geometry, HW_I2C i2cBus)
+ {
+     LOG_DEBUG("TFTDisplay!");
+
+-#ifdef TFT_BL
++#if defined(TFT_BL) && !defined(PAGER_PULSE_BACKLIGHT)
+     GpioPin *p = new GpioHwPin(TFT_BL);
+
+     if (!TFT_BACKLIGHT_ON) { // Need to invert the pin before hardware
+@@ -1195,6 +1244,10 @@ TFTDisplay::TFTDisplay(uint8_t address, int sda, int scl, OLEDDISPLAY_GEOMETRY g
 
  TFTDisplay::~TFTDisplay()
  {
@@ -302,7 +366,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..9a0637b6f6a8a4d16039ba83a9749041
      // Clean up allocated line pixel buffer to prevent memory leak
      if (linePixelBuffer != nullptr) {
          free(linePixelBuffer);
-@@ -1202,14 +1220,68 @@ TFTDisplay::~TFTDisplay()
+@@ -1202,14 +1255,68 @@ TFTDisplay::~TFTDisplay()
      }
  }
 
@@ -373,7 +437,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..9a0637b6f6a8a4d16039ba83a9749041
      uint32_t x, y;
      uint32_t y_byteIndex;
      uint8_t y_byteMask;
-@@ -1301,6 +1373,7 @@ void TFTDisplay::display(bool fromBlank)
+@@ -1301,6 +1408,7 @@ void TFTDisplay::display(bool fromBlank)
      // Copy the Buffer to the Back Buffer
      if (somethingChanged)
          memcpy(buffer_back, buffer, displayBufferSize);
@@ -381,7 +445,7 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..9a0637b6f6a8a4d16039ba83a9749041
  }
 
  void TFTDisplay::sdlLoop()
-@@ -1351,6 +1424,12 @@ void TFTDisplay::sendCommand(uint8_t com)
+@@ -1351,8 +1459,16 @@ void TFTDisplay::sendCommand(uint8_t com)
      // handle display on/off directly
      switch (com) {
      case DISPLAYON: {
@@ -392,11 +456,20 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..9a0637b6f6a8a4d16039ba83a9749041
 +        refreshFamilyFrame = true;
 +#endif
          // LOG_DEBUG("Display on");
++#ifndef PAGER_PULSE_BACKLIGHT
          backlightEnable->set(true);
++#endif
  #if ARCH_PORTDUINO
-@@ -1373,7 +1452,8 @@ void TFTDisplay::sendCommand(uint8_t com)
+         display(true);
+         if (portduino_config.displayBacklight.pin > 0)
+@@ -1371,16 +1487,23 @@ void TFTDisplay::sendCommand(uint8_t com)
+ #ifdef UNPHONE
+         unphone.backlight(true); // using unPhone library
  #endif
- #if defined(RAK14014) || defined(HELTEC_MESH_NODE_T096) || defined(HELTEC_MESH_NODE_T1)
+-#if defined(RAK14014) || defined(HELTEC_MESH_NODE_T096) || defined(HELTEC_MESH_NODE_T1)
++#ifdef PAGER_PULSE_BACKLIGHT
++        pagerBacklight.setAwake(pagerBacklightOutput, true);
++#elif defined(RAK14014) || defined(HELTEC_MESH_NODE_T096) || defined(HELTEC_MESH_NODE_T1)
  #elif !defined(M5STACK) && !defined(ST7789_CS) &&                                                                                \
 -    !defined(HACKADAY_COMMUNICATOR) // T-Deck gets brightness set in Screen.cpp in the handleSetOn function
 +    !defined(HACKADAY_COMMUNICATOR) && !(defined(PAGER_FAMILY_UI) && defined(ST7796_CS))
@@ -404,6 +477,50 @@ index ea700ef3eb966e68a2d34ab05763705197f1155d..9a0637b6f6a8a4d16039ba83a9749041
          tft->setBrightness(172);
  #endif
          break;
+     }
+     case DISPLAYOFF: {
+         // LOG_DEBUG("Display off");
++#ifdef PAGER_PULSE_BACKLIGHT
++        pagerBacklight.setAwake(pagerBacklightOutput, false);
++#else
+         backlightEnable->set(false);
++#endif
+ #if ARCH_PORTDUINO
+         tft->clear();
+         if (portduino_config.displayBacklight.pin > 0)
+@@ -1400,7 +1523,7 @@ void TFTDisplay::sendCommand(uint8_t com)
+         unphone.backlight(false); // using unPhone library
+ #endif
+ #if defined(RAK14014) || defined(HELTEC_MESH_NODE_T096) || defined(HELTEC_MESH_NODE_T1)
+-#elif !defined(M5STACK) && !defined(HACKADAY_COMMUNICATOR)
++#elif !defined(M5STACK) && !defined(HACKADAY_COMMUNICATOR) && !defined(PAGER_PULSE_BACKLIGHT)
+         tft->setBrightness(0);
+ #endif
+         break;
+@@ -1414,7 +1537,9 @@ void TFTDisplay::sendCommand(uint8_t com)
+
+ void TFTDisplay::setDisplayBrightness(uint8_t _brightness)
+ {
+-#if defined(RAK14014) || defined(HELTEC_MESH_NODE_T096) || defined(HELTEC_MESH_NODE_T1)
++#ifdef PAGER_PULSE_BACKLIGHT
++    pagerBacklight.select(pagerBacklightOutput, _brightness);
++#elif defined(RAK14014) || defined(HELTEC_MESH_NODE_T096) || defined(HELTEC_MESH_NODE_T1)
+     // todo
+ #elif !defined(HACKADAY_COMMUNICATOR)
+     tft->setBrightness(_brightness);
+@@ -1482,7 +1607,12 @@ bool TFTDisplay::connect()
+     tft = new LGFX;
+ #endif
+
++#ifdef PAGER_PULSE_BACKLIGHT
++    pagerBacklightOutput.begin();
++    pagerBacklight.reset(pagerBacklightOutput);
++#else
+     backlightEnable->set(true);
++#endif
+     LOG_INFO("Power to TFT Backlight");
+
+ #ifdef UNPHONE
 diff --git a/src/graphics/TFTDisplay.h b/src/graphics/TFTDisplay.h
 index a64922d23abfc06d206cd0f430dd185b18d61c39..395dea58e4237fbad041c6c454f5efc75a1b5807 100644
 --- a/src/graphics/TFTDisplay.h
@@ -3110,10 +3227,10 @@ index 0000000000000000000000000000000000000000..bc688a977fd7885d66f785921c0b1c82
 +#endif
 diff --git a/src/graphics/PagerFamilyUI.cpp b/src/graphics/PagerFamilyUI.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77460b8b00
+index 0000000000000000000000000000000000000000..1efcc39519b1be12467f6fa9ea8b334a6b0618ce
 --- /dev/null
 +++ b/src/graphics/PagerFamilyUI.cpp
-@@ -0,0 +1,1058 @@
+@@ -0,0 +1,1061 @@
 +#include "configuration.h"
 +
 +#ifdef PAGER_FAMILY_UI
@@ -3213,7 +3330,8 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +int familyChannel = -1;
 +uint32_t familyFingerprint = 0;
 +bool screenAwake = true;
-+bool samplingGps = false;
++enum class GpsPurpose { Idle, Share, Navigate };
++GpsPurpose gpsPurpose = GpsPurpose::Idle;
 +uint32_t composeGeneration = 0;
 +uint32_t activeComposeGeneration = 0;
 +uint32_t arrivalInputGeneration = 0;
@@ -3252,12 +3370,14 @@ index 0000000000000000000000000000000000000000..bfdbbaf9e58096db8581721a50311c77
 +        view.confirmShown = false;
 +        view.confirmFramePending = false;
 +    }
-+    const bool requested =
-+        screenAwake && (view.page == Page::FindFamily || isHomePage(view.page) ||
-+                         (isLocationPreparation(view.page) && PagerFamilyLocation::shareEnabled()));
-+    if (requested != samplingGps) {
-+        samplingGps = requested;
-+        PagerFamilyLocation::setFinding(requested);
++    GpsPurpose requested = GpsPurpose::Idle;
++    if (screenAwake && (view.page == Page::FindFamily || isHomePage(view.page)))
++        requested = GpsPurpose::Navigate;
++    else if (screenAwake && isLocationPreparation(view.page) && PagerFamilyLocation::shareEnabled())
++        requested = GpsPurpose::Share;
++    if (requested != gpsPurpose) {
++        gpsPurpose = requested;
++        PagerFamilyLocation::setFinding(requested != GpsPurpose::Idle, requested == GpsPurpose::Navigate);
 +    }
 +}
 +
@@ -4394,7 +4514,7 @@ index 0000000000000000000000000000000000000000..ea98494aa29d226587d31a32260d0cb9
 +
 +#endif
 diff --git a/src/gps/GPS.cpp b/src/gps/GPS.cpp
-index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f67998ad8f63 100644
+index 69b5b7199eed911bdcc712f6136f9fd2d7031984..6c4dedec8d909871140a0ed144ccf9b8ef9ae346 100644
 --- a/src/gps/GPS.cpp
 +++ b/src/gps/GPS.cpp
 @@ -2,6 +2,10 @@
@@ -4420,7 +4540,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
  #ifdef ARCH_PORTDUINO
  #include "PortduinoGlue.h"
  #include "meshUtils.h"
-@@ -54,6 +63,55 @@ HardwareSerial *GPS::_serial_gps = nullptr;
+@@ -54,6 +63,56 @@ HardwareSerial *GPS::_serial_gps = nullptr;
 
  std::unique_ptr<GPS> gps = nullptr;
 
@@ -4459,15 +4579,16 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
 +    return gps->familyFix.time(familyGpsMonotonicMs());
 +}
 +
-+void setFamilyGpsTracking(bool tracking)
++void setFamilyGpsTracking(bool tracking, bool continuous)
 +{
-+    if (gps && gps->familyTrackingRequested.exchange(tracking) != tracking)
++    const auto demand = !tracking ? FamilyGpsDemand::Idle : continuous ? FamilyGpsDemand::Navigate : FamilyGpsDemand::Share;
++    if (gps && gps->familyTrackingRequested.exchange(demand) != demand)
 +        concurrency::mainDelay.interrupt();
 +}
 +
 +long GPS::tillRun(unsigned long time)
 +{
-+    if (enabled && familyGpsEnabled() && familyTrackingRequested.load() != familyTracking)
++    if (enabled && familyGpsEnabled() && familyTrackingRequested.load() != familyDemand)
 +        return 0;
 +    return concurrency::OSThread::tillRun(time);
 +}
@@ -4476,7 +4597,46 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
  static GPSUpdateScheduling scheduling;
 
  /// Multiple GPS instances might use the same serial port (in sequence), but we can
-@@ -1081,14 +1139,23 @@ void GPS::publishUpdate()
+@@ -846,13 +905,19 @@ void GPS::setPowerState(GPSPowerState newState, uint32_t sleepTime)
+         setPowerUBLOX(true);                                      // Standby (UBLOX): awake
+         break;
+
+-    case GPS_SOFTSLEEP:
++    case GPS_SOFTSLEEP: {
+         powerMon->clearState(meshtastic_PowerMon_State_GPS_Active); // Report change for power monitoring (during testing)
+         writePinEN(true);                                           // Power (EN pin): on
+         setPowerPMU(true);                                          // Power (PMU): on
+         writePinStandby(true);                                      // Standby (pin): asleep (not awake)
++#if defined(PAGER_FAMILY_UI) && defined(T_LORA_PAGER)
++        const bool awakeM10 = oldState == GPS_ACTIVE && gnssModel == GNSS_MODEL_UBLOX10;
++        setPowerUBLOX(false, sleepTime, awakeM10);
++#else
+         setPowerUBLOX(false, sleepTime);                            // Standby (UBLOX): asleep, timed
++#endif
+         break;
++    }
+
+     case GPS_HARDSLEEP:
+         powerMon->clearState(meshtastic_PowerMon_State_GPS_Active); // Report change for power monitoring (during testing)
+@@ -957,7 +1022,7 @@ void GPS::setPowerPMU(bool on)
+ }
+
+ // Set UBLOX power, if relevant
+-void GPS::setPowerUBLOX(bool on, uint32_t sleepMs)
++void GPS::setPowerUBLOX(bool on, uint32_t sleepMs, bool alreadyAwake)
+ {
+     // Abort: if not UBLOX hardware
+     if (!IS_ONE_OF(gnssModel, GNSS_MODEL_UBLOX6, GNSS_MODEL_UBLOX7, GNSS_MODEL_UBLOX8, GNSS_MODEL_UBLOX9, GNSS_MODEL_UBLOX10))
+@@ -974,7 +1039,7 @@ void GPS::setPowerUBLOX(bool on, uint32_t sleepMs)
+         uint8_t msglen;
+
+         // If we're being asked to sleep indefinitely, make *sure* we're awake first, to process the new sleep command
+-        if (sleepMs == 0) {
++        if (sleepMs == 0 && !alreadyAwake) {
+             setPowerUBLOX(true);
+             delay(500);
+         }
+@@ -1081,14 +1146,53 @@ void GPS::publishUpdate()
          // Notify any status instances that are observing us
          const meshtastic::GPSStatus status = meshtastic::GPSStatus(hasValidLocation, isConnected(), isPowerSaving(), p);
          newStatus.notifyObservers(&status);
@@ -4488,11 +4648,41 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
      }
  }
 
++#ifdef PAGER_FAMILY_UI
++int32_t GPS::runFamilyGpsPowerPolicy(FamilyGpsDemand demand)
++{
++    const bool awake = powerState == GPS_ACTIVE;
++    if (awake) {
++        if (whileActive())
++            setConnected();
++        if (!gotTime && lookForTime())
++            gotTime = true;
++        if (lookForLocation()) {
++            hasValidLocation = true;
++            shouldPublish = true;
++        }
++        publishUpdate();
++    }
++
++    const auto sample = getFamilyGpsShareSnapshot();
++    const auto age = sample.availability == FamilyGpsAvailability::Ready ? sample.ageMs : FAMILY_GPS_NO_SAMPLE_AGE_MS;
++    const auto next = familyPower.decide(familyGpsMonotonicMs(), demand, awake, sample.nowUtc != 0, age);
++    if (next.keepAwake) {
++        if (!awake)
++            up(); // Sends the M10 UART wake edge. Never switch off the GPS rail.
++        return GPS_THREAD_INTERVAL;
++    }
++    if (awake)
++        setPowerState(GPS_SOFTSLEEP, 0); // M10 backup until an explicit UART wake.
++    return next.waitMs;
++}
++#endif
++
  int32_t GPS::runOnce()
  {
 +#ifdef PAGER_FAMILY_UI
-+    const bool tracking = familyGpsEnabled() && familyTrackingRequested.load();
-+    familyTracking = tracking;
++    familyDemand = familyGpsEnabled() ? familyTrackingRequested.load() : FamilyGpsDemand::Idle;
++    const bool tracking = familyDemand != FamilyGpsDemand::Idle;
 +    const bool fixedPosition = false;
 +    if (GPSInitFinished && !familyGpsEnabled())
 +        return disable();
@@ -4500,7 +4690,19 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
      if (!GPSInitFinished) {
          if (!_serial_gps || config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT) {
              LOG_INFO("GPS set to not-present. Skip probe");
-@@ -1134,7 +1201,11 @@ int32_t GPS::runOnce()
+@@ -1105,6 +1209,11 @@ int32_t GPS::runOnce()
+         publishUpdate();
+     }
+
++#if defined(PAGER_FAMILY_UI) && defined(T_LORA_PAGER)
++    if (gnssModel == GNSS_MODEL_UBLOX10)
++        return runFamilyGpsPowerPolicy(familyDemand);
++#endif
++
+     // ======================== GPS_ACTIVE state ========================
+     // In GPS_ACTIVE state, GPS is powered on and we're receiving NMEA messages.
+     // We use the following logic to determine when to update the local position
+@@ -1134,7 +1243,11 @@ int32_t GPS::runOnce()
      }
 
      // If we're due for an update, wake the GPS
@@ -4513,7 +4715,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
          up();
 
      // quality of the previous fix. We set it to 0 when we go down, so it's a way
-@@ -1158,7 +1229,7 @@ int32_t GPS::runOnce()
+@@ -1158,7 +1271,7 @@ int32_t GPS::runOnce()
                  LOG_DEBUG("hasValidLocation RISING EDGE");
              }
  #endif
@@ -4522,7 +4724,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
                  hasValidLocation = true;
                  shouldPublish = true;
              } else if (!hasValidLocation || prev_fixQual == 0 || (fixHoldEnds + GPS_THREAD_INTERVAL) < millis()) {
-@@ -1174,7 +1245,7 @@ int32_t GPS::runOnce()
+@@ -1174,7 +1287,7 @@ int32_t GPS::runOnce()
              }
          }
 
@@ -4531,7 +4733,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
          if (tooLong && !gotLoc) {
              LOG_WARN("Couldn't publish a valid location: didn't get a GPS lock in time");
              // we didn't get a location during this ack window, therefore declare loss of lock
-@@ -1189,7 +1260,7 @@ int32_t GPS::runOnce()
+@@ -1189,7 +1302,7 @@ int32_t GPS::runOnce()
          }
 
          // Hold has expired , Search time has expired, we got a time only, or we never needed to hold.
@@ -4540,7 +4742,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
          if (shouldPublish || tooLong || holdExpired) {
              if (gotTime && hasValidLocation) {
                  shouldPublish = true;
-@@ -1212,7 +1283,7 @@ int32_t GPS::runOnce()
+@@ -1212,7 +1325,7 @@ int32_t GPS::runOnce()
      }
      // ===================== end GPS_ACTIVE state ========================
 
@@ -4549,7 +4751,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
          return disable(); // This should trigger when we have a fixed position, and get that first position
 
      // 9600bps is approx 1 byte per msec, so considering our buffer size we never need to wake more often than 200ms
-@@ -1533,9 +1604,12 @@ GnssModel_t GPS::getProbeResponse(unsigned long timeout, const std::vector<ChipI
+@@ -1533,9 +1646,12 @@ GnssModel_t GPS::getProbeResponse(unsigned long timeout, const std::vector<ChipI
 
  std::unique_ptr<GPS> GPS::createGps()
  {
@@ -4563,7 +4765,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
 
  #if defined(GPS_RX_PIN)
      if (!_rx_gpio)
-@@ -1545,6 +1619,8 @@ std::unique_ptr<GPS> GPS::createGps()
+@@ -1545,6 +1661,8 @@ std::unique_ptr<GPS> GPS::createGps()
      if (!_tx_gpio)
          _tx_gpio = GPS_TX_PIN;
  #endif
@@ -4572,7 +4774,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
  #if defined(PIN_GPS_EN)
      if (!_en_gpio)
          _en_gpio = PIN_GPS_EN;
-@@ -1651,6 +1727,58 @@ static int32_t toDegInt(RawDegrees d)
+@@ -1651,6 +1769,58 @@ static int32_t toDegInt(RawDegrees d)
      return r;
  }
 
@@ -4631,7 +4833,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
  /**
   * Perform any processing that should be done only while the GPS is awake and looking for a fix.
   * Override this method to check for new locations
-@@ -1696,6 +1824,13 @@ The Unix epoch (or Unix time or POSIX time or Unix timestamp) is the number of s
+@@ -1696,6 +1866,13 @@ The Unix epoch (or Unix time or POSIX time or Unix timestamp) is the number of s
   */
  bool GPS::lookForLocation()
  {
@@ -4645,7 +4847,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
      // By default, TinyGPS++ does not parse GPGSA lines, which give us
      //   the 2D/3D fixType (see NMEAGPS.h)
      // At a minimum, use the fixQuality indicator in GPGGA (FIXME?)
-@@ -1825,6 +1960,7 @@ bool GPS::lookForLocation()
+@@ -1825,6 +2002,7 @@ bool GPS::lookForLocation()
      }
 
      return true;
@@ -4653,7 +4855,7 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
  }
 
  bool GPS::hasLock()
-@@ -1870,7 +2006,15 @@ bool GPS::whileActive()
+@@ -1870,7 +2048,15 @@ bool GPS::whileActive()
  #ifdef GPS_DEBUG
          debugmsg += vformat("%c", (c >= 32 && c <= 126) ? c : '.');
  #endif
@@ -4670,7 +4872,17 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
          if (charsInBuf > sizeof(UBXscratch) - 10 || c == '\r') {
              if (strnstr((char *)UBXscratch, "$GPTXT,01,01,02,u-blox ag - www.u-blox.com*50", charsInBuf)) {
                  rebootsSeen++;
-@@ -1901,6 +2045,13 @@ void GPS::enable()
+@@ -1891,6 +2077,9 @@ void GPS::enable()
+ {
+     // Clear the old scheduling info (reset the lock-time prediction)
+     scheduling.reset();
++#ifdef PAGER_FAMILY_UI
++    familyPower = {};
++#endif
+
+     enabled = true;
+     setInterval(GPS_THREAD_INTERVAL);
+@@ -1901,6 +2090,13 @@ void GPS::enable()
 
  int32_t GPS::disable()
  {
@@ -4685,26 +4897,27 @@ index 69b5b7199eed911bdcc712f6136f9fd2d7031984..3647d7a9c0077d5093009a5b2c15f679
      setInterval(INT32_MAX);
      setPowerState(GPS_OFF);
 diff --git a/src/gps/GPS.h b/src/gps/GPS.h
-index 6da558b81c5858d3d5457a2d2a826979806baf2d..b94e3b76b0426fb45812efcb8a0e1128ea20f166 100644
+index 6da558b81c5858d3d5457a2d2a826979806baf2d..ac79524a23798641a811de8aacf341a64c06f494 100644
 --- a/src/gps/GPS.h
 +++ b/src/gps/GPS.h
-@@ -13,6 +13,15 @@
+@@ -13,6 +13,16 @@
  #include "input/UpDownInterruptImpl1.h"
  #include "modules/PositionModule.h"
 
 +#ifdef PAGER_FAMILY_UI
 +#include "concurrency/Lock.h"
 +#include "gps/FamilyGpsFix.h"
++#include "gps/FamilyGpsPowerPolicy.h"
 +#include <atomic>
 +
 +uint32_t getFamilyGpsTime();
-+void setFamilyGpsTracking(bool tracking);
++void setFamilyGpsTracking(bool tracking, bool continuous = true);
 +#endif
 +
  // Allow defining the polarity of the ENABLE output.  default is active high
  #ifndef GPS_EN_ACTIVE
  #define GPS_EN_ACTIVE 1
-@@ -131,6 +140,22 @@ class GPS : private concurrency::OSThread
+@@ -131,6 +141,24 @@ class GPS : private concurrency::OSThread
    private:
      GPS() : concurrency::OSThread("GPS") {}
 
@@ -4714,22 +4927,33 @@ index 6da558b81c5858d3d5457a2d2a826979806baf2d..b94e3b76b0426fb45812efcb8a0e1128
 +    concurrency::Lock familyFixLock;
 +    FamilyGpsFix familyFix;
 +    FamilyRmcStatus familyRmc;
-+    std::atomic<bool> familyTrackingRequested{false};
++    std::atomic<FamilyGpsDemand> familyTrackingRequested{FamilyGpsDemand::Idle};
++    FamilyGpsPowerPolicy familyPower;
 +    bool familyFixUpdated = false;
-+    bool familyTracking = false;
++    FamilyGpsDemand familyDemand = FamilyGpsDemand::Idle;
++    int32_t runFamilyGpsPowerPolicy(FamilyGpsDemand demand);
 +
 +    friend FamilyGpsSnapshot getFamilyGpsSnapshot();
 +    friend FamilyGpsSnapshot getFamilyGpsShareSnapshot();
 +    friend uint32_t getFamilyGpsTime();
-+    friend void setFamilyGpsTracking(bool);
++    friend void setFamilyGpsTracking(bool, bool);
 +#endif
 +
      /// Record that we have a GPS
      void setConnected();
 
+@@ -241,7 +269,7 @@ class GPS : private concurrency::OSThread
+
+     /** Set UBLOX power, if relevant
+      */
+-    void setPowerUBLOX(bool on, uint32_t sleepMs = 0);
++    void setPowerUBLOX(bool on, uint32_t sleepMs = 0, bool alreadyAwake = false);
+
+     /**
+      * Tell users we have new GPS readings
 diff --git a/src/graphics/PagerFamilyLocation.cpp b/src/graphics/PagerFamilyLocation.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..c89f4aba6c01b10d75e0a2013bc9b1bbfae4a5e3
+index 0000000000000000000000000000000000000000..7b5a3d179c7b5c075983eb0b404ccf33ffd9846e
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.cpp
 @@ -0,0 +1,547 @@
@@ -5136,9 +5360,9 @@ index 0000000000000000000000000000000000000000..c89f4aba6c01b10d75e0a2013bc9b1bb
 +    }
 +}
 +
-+void setFinding(bool finding)
++void setFinding(bool finding, bool continuous)
 +{
-+    setFamilyGpsTracking(finding);
++    setFamilyGpsTracking(finding, continuous);
 +}
 +
 +size_t list(FamilyMember *members, size_t capacity, bool &ownFresh)
@@ -5282,7 +5506,7 @@ index 0000000000000000000000000000000000000000..c89f4aba6c01b10d75e0a2013bc9b1bb
 +#endif
 diff --git a/src/graphics/PagerFamilyLocation.h b/src/graphics/PagerFamilyLocation.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..5772229dca2b7275ff955d60406ef820c8afa448
+index 0000000000000000000000000000000000000000..3e42b64f0ecc662516fab3666c69732a8ff2574d
 --- /dev/null
 +++ b/src/graphics/PagerFamilyLocation.h
 @@ -0,0 +1,60 @@
@@ -5328,7 +5552,7 @@ index 0000000000000000000000000000000000000000..5772229dca2b7275ff955d60406ef820
 +uint64_t shareScope(int channel);
 +ShareStatus shareAfterText(int channel, uint64_t scope, uint32_t textId);
 +ShareStatus transmissionStatus(uint32_t textId);
-+void setFinding(bool finding);
++void setFinding(bool finding, bool continuous = true);
 +size_t list(FamilyMember *members, size_t capacity, bool &ownFresh);
 +MemberWindow listWindow(FamilyMember *members, size_t capacity, size_t requestedOffset,
 +                        const FamilyGpsSnapshot &sample = getFamilyGpsSnapshot());
@@ -13981,3 +14205,152 @@ index 0000000000000000000000000000000000000000..b1550e2978cfc7f327d3aa7188e97128
 +} // namespace graphics::PagerFamilyBrightness
 +
 +#endif
+diff --git a/src/gps/FamilyGpsPowerPolicy.h b/src/gps/FamilyGpsPowerPolicy.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..78e4994768ff468534d51bcd8baee8be610d2cc8
+--- /dev/null
++++ b/src/gps/FamilyGpsPowerPolicy.h
+@@ -0,0 +1,69 @@
++#pragma once
++
++#ifdef PAGER_FAMILY_UI
++
++#include <cstdint>
++#include <limits>
++
++enum class FamilyGpsDemand : uint8_t { Idle, Share, Navigate };
++
++class FamilyGpsPowerPolicy
++{
++  public:
++    static constexpr uint64_t SHARE_REFRESH_AFTER_MS = 60000;
++    static constexpr uint64_t SHARE_SEARCH_MS = 45000;
++    static constexpr uint64_t SHARE_RETRY_MS = 90000;
++    static constexpr uint64_t CLOCK_SEARCH_MS = 60000;
++    static constexpr uint64_t CLOCK_RETRY_MS = 20 * 60 * 1000;
++    static constexpr int32_t WAIT_FOR_INPUT = std::numeric_limits<int32_t>::max();
++
++    struct Decision {
++        bool keepAwake;
++        int32_t waitMs = WAIT_FOR_INPUT; // Only used when in backup.
++    };
++
++    Decision decide(uint64_t now, FamilyGpsDemand demand, bool receiverAwake, bool clockReady, uint32_t validFixAge)
++    {
++        if (!initialized || previousDemand != demand) {
++            initialized = true;
++            previousDemand = demand;
++            if (demand == FamilyGpsDemand::Share) {
++                shareRetryAt = 0; // Opening the composer again is an explicit retry.
++                awakeSince = now;
++            }
++        }
++        if (receiverAwake && !wasAwake)
++            awakeSince = now;
++        wasAwake = receiverAwake;
++        if (demand == FamilyGpsDemand::Navigate)
++            return {true}; // Live directions require active GPS while the page is visible.
++
++        if (demand == FamilyGpsDemand::Share) {
++            if (validFixAge < SHARE_REFRESH_AFTER_MS)
++                return {false, static_cast<int32_t>(SHARE_REFRESH_AFTER_MS - validFixAge)};
++            if (receiverAwake && now - awakeSince >= SHARE_SEARCH_MS)
++                shareRetryAt = now + SHARE_RETRY_MS;
++            if (shareRetryAt > now)
++                return {false, static_cast<int32_t>(shareRetryAt - now)};
++            return {true};
++        }
++
++        if (clockReady)
++            return {false}; // A captured UTC anchor advances on the monotonic clock.
++        if (receiverAwake && now - awakeSince >= CLOCK_SEARCH_MS)
++            clockRetryAt = now + CLOCK_RETRY_MS;
++        if (clockRetryAt > now)
++            return {false, static_cast<int32_t>(clockRetryAt - now)};
++        return {true};
++    }
++
++  private:
++    bool initialized = false;
++    bool wasAwake = false;
++    FamilyGpsDemand previousDemand = FamilyGpsDemand::Idle;
++    uint64_t awakeSince = 0;
++    uint64_t shareRetryAt = 0;
++    uint64_t clockRetryAt = 0;
++};
++
++#endif
+diff --git a/src/graphics/PagerBacklight.h b/src/graphics/PagerBacklight.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c654f98b32d2bd4f3a64acf194aef49f6e164754
+--- /dev/null
++++ b/src/graphics/PagerBacklight.h
+@@ -0,0 +1,68 @@
++#pragma once
++
++#include <cstdint>
++
++namespace graphics
++{
++
++// The LilyGO Pager has an AW9364 pulse-count driver on GPIO42, not a PWM backlight.
++// First rising edge after shutdown selects 16/16 current; subsequent edges step down.
++class PagerBacklight
++{
++  public:
++    static constexpr uint8_t currentStep(uint8_t value)
++    {
++        const auto rounded = static_cast<uint8_t>((static_cast<unsigned>(value) * 16 + 127) / 255);
++        return value && !rounded ? 1 : rounded;
++    }
++
++    template <typename Output> void reset(Output &out)
++    {
++        awake = false;
++        applied = 0;
++        out.write(false);
++    }
++
++    template <typename Output> void setAwake(Output &out, bool enabled)
++    {
++        awake = enabled;
++        apply(out);
++    }
++
++    template <typename Output> void select(Output &out, uint8_t value)
++    {
++        selected = value;
++        apply(out);
++    }
++
++  private:
++    template <typename Output> void apply(Output &out)
++    {
++        const uint8_t target = awake ? currentStep(selected) : 0;
++        if (target == applied)
++            return;
++        // Restart from a known step even if GPIO was affected by sleep. Do not mask
++        // interrupts during the shutdown interval; the only tight window is the pulses.
++        out.write(false);
++        if (target) {
++            out.waitUs(3000); // EN low beyond the 2.5 ms shutdown/reset interval
++            out.beginPulses();
++            out.write(true);
++            out.waitUs(30); // first high interval must exceed 20 us
++            for (unsigned step = 16; step > target; --step) {
++                out.write(false);
++                out.waitUs(4); // 0.5 us < low interval < 500 us
++                out.write(true);
++                out.waitUs(4);
++            }
++            out.endPulses();
++        }
++        applied = target;
++    }
++
++    bool awake = false;
++    uint8_t selected = 172; // Match the existing Normal mode before Screen setup.
++    uint8_t applied = 0;
++};
++
++} // namespace graphics
